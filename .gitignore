@@ -1,0 +1,42 @@
+# Upstream cloned SAM 3 repository (managed separately)
+sam3/
+
+# Model weights (large binaries — do not commit)
+models/*
+!models/.gitkeep
+
+# Run outputs
+outputs/*
+!outputs/.gitkeep
+
+# Input images are user-provided
+images/*
+!images/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Notebooks / tooling
+.ipynb_checkpoints/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Secrets
+.env
+frontend/env.js
+*.key
+hf_token
