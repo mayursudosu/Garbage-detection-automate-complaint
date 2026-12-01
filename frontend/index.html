@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CleanStreet — Roadside Garbage Complaint Dashboard</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Authentication Screen (Supabase Email + Password & Initial OTP Verification) -->
+  <div class="auth-screen" id="auth-screen" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+            <circle cx="12" cy="10" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <span class="auth-brand-name">CleanStreet</span>
+          <span class="auth-brand-sub">Roadside Garbage Complaint Portal</span>
+        </div>
+      </div>
+
+      <!-- Setup notice shown only when Supabase keys are not yet added to config.js -->
+      <div class="auth-setup-banner" id="auth-setup-banner" hidden>
+        <strong>Supabase Auth setup needed:</strong> Add your public <code>url</code> and <code>anonKey</code> in <code>frontend/config.js</code> (and include <code>{{ .Token }}</code> in Supabase's Confirm Signup email template).
+        <div class="auth-setup-actions">
+          <button class="btn btn-ack btn-sm" id="continue-preview-btn" type="button">Continue in Preview Mode</button>
+        </div>
+      </div>
+
+      <!-- Mode Switcher (Login / Register) -->
+      <div class="auth-tabs" id="auth-tabs" role="tablist">
+        <button class="auth-tab active" data-auth-view="login" type="button" role="tab">Sign In</button>
+        <button class="auth-tab" data-auth-view="register" type="button" role="tab">Create Account</button>
+      </div>
+
+      <!-- Shared Auth Feedback Banner -->
+      <div class="auth-alert" id="auth-alert" hidden></div>
+
+      <!-- 1. LOGIN FORM (Verified users: Email + Password, no OTP) -->
+      <form class="auth-form" id="login-form">
+        <div>
+          <label class="field-label" for="login-email">Email address</label>
+          <input id="login-email" type="email" autocomplete="email" required placeholder="you@example.com" />
+        </div>
+        <div>
+          <label class="field-label" for="login-password">Password</label>
+          <input id="login-password" type="password" autocomplete="current-password" required placeholder="Enter your password" />
+        </div>
+        <div class="auth-inline-row">
+          <button class="btn btn-link btn-sm" id="goto-forgot-btn" type="button">Forgot password?</button>
+        </div>
+        <button class="btn btn-primary btn-block" id="login-submit-btn" type="submit">Sign In</button>
+        <button class="btn btn-ack btn-block" id="login-verify-unverified-btn" type="button" hidden>
+          Resend OTP &amp; Verify Email
+        </button>
+      </form>
+
+      <!-- 2. REGISTER FORM (Name + Email + Password -> triggers 6-digit OTP) -->
+      <form class="auth-form" id="register-form" hidden>
+        <div>
+          <label class="field-label" for="reg-name">Full name</label>
+          <input id="reg-name" type="text" autocomplete="name" required placeholder="e.g., Chethan Gowda" />
+        </div>
+        <div>
+          <label class="field-label" for="reg-email">Email address</label>
+          <input id="reg-email" type="email" autocomplete="email" required placeholder="you@example.com" />
+        </div>
+        <div>
+          <label class="field-label" for="reg-password">Password</label>
+          <input id="reg-password" type="password" autocomplete="new-password" minlength="8" required placeholder="Min. 8 chars (letters & numbers)" />
+        </div>
+        <div>
+          <label class="field-label" for="reg-confirm">Confirm password</label>
+          <input id="reg-confirm" type="password" autocomplete="new-password" minlength="8" required placeholder="Re-enter password" />
+        </div>
+        <p class="muted auth-hint">We'll send a 6-digit OTP to verify your email once. After that, sign in directly with email &amp; password.</p>
+        <button class="btn btn-primary btn-block" id="register-submit-btn" type="submit">Send 6-Digit OTP</button>
+      </form>
+
+      <!-- 3. INITIAL 6-DIGIT EMAIL OTP VERIFICATION FORM -->
+      <form class="auth-form" id="otp-form" hidden>
+        <div class="otp-header-box">
+          <strong>Verify your email</strong>
+          <p class="muted" id="otp-email-label">Enter the 6-digit OTP sent to your email.</p>
+        </div>
+        <div>
+          <label class="field-label" for="otp-code">6-digit verification code</label>
+          <input
+            id="otp-code"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            required
+            placeholder="000000"
+            class="otp-input"
+          />
+        </div>
+        <button class="btn btn-primary btn-block" id="otp-submit-btn" type="submit">Verify &amp; Activate Account</button>
+        <div class="auth-inline-row">
+          <button class="btn btn-outline btn-sm" id="resend-otp-btn" type="button">Resend OTP</button>
+          <button class="btn btn-link btn-sm" id="otp-back-btn" type="button">Back to Sign In</button>
+        </div>
+      </form>
+
+      <!-- 4. FORGOT PASSWORD FORM -->
+      <form class="auth-form" id="forgot-form" hidden>
+        <div class="otp-header-box">
+          <strong>Reset your password</strong>
+          <p class="muted">Enter your registered email to receive a secure password reset link.</p>
+        </div>
+        <div>
+          <label class="field-label" for="forgot-email">Email address</label>
+          <input id="forgot-email" type="email" autocomplete="email" required placeholder="you@example.com" />
+        </div>
+        <button class="btn btn-primary btn-block" id="forgot-submit-btn" type="submit">Send Reset Email</button>
+        <button class="btn btn-link btn-sm" id="forgot-back-btn" type="button">← Back to Sign In</button>
+      </form>
+
+      <!-- 5. SET NEW PASSWORD FORM (after clicking email reset link) -->
+      <form class="auth-form" id="reset-password-form" hidden>
+        <div class="otp-header-box">
+          <strong>Choose a new password</strong>
+          <p class="muted">Enter a new password for your account.</p>
+        </div>
+        <div>
+          <label class="field-label" for="new-password">New password</label>
+          <input id="new-password" type="password" autocomplete="new-password" minlength="8" required placeholder="Min. 8 chars (letters & numbers)" />
+        </div>
+        <div>
+          <label class="field-label" for="new-password-confirm">Confirm new password</label>
+          <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="8" required placeholder="Re-enter new password" />
+        </div>
+        <button class="btn btn-primary btn-block" id="reset-submit-btn" type="submit">Update Password</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell" id="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+            <circle cx="12" cy="10" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-name">CleanStreet</span>
+          <span class="brand-sub">Roadside Garbage Portal</span>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-page="dashboard" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-page="ongoing" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Ongoing Complaints</span>
+          <span class="nav-badge" id="nav-ongoing-count">0</span>
+        </button>
+        <button class="nav-item" data-page="history" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          <span>Complaints History</span>
+        </button>
+        <button class="nav-item" data-page="map" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+          <span>Complaint Map</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-card">
+          <div class="user-avatar" id="user-avatar">CG</div>
+          <div class="user-meta">
+            <strong id="user-display-name">Citizen Reporter</strong>
+            <span id="user-display-email">Preview Mode</span>
+          </div>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button class="btn-reset-demo" id="reset-demo-btn" type="button" title="Restore sample complaints">
+            Reset demo data
+          </button>
+          <button class="btn-signout" id="signout-btn" type="button">
+            Sign Out
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+    <!-- Main Content Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Toggle navigation">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 id="page-title">Dashboard</h1>
+            <p class="page-subtitle" id="page-subtitle">Track your registered complaints and verify cleanup status.</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" id="open-new-complaint-btn" type="button">
+            + Register Complaint
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- PAGE 1: DASHBOARD -->
+        <section class="page active" id="page-dashboard">
+          <div class="stats-grid" id="dashboard-stats"></div>
+
+          <div class="dashboard-split">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Ongoing Complaints</h2>
+                  <p class="muted">Confirm whether the area has actually been cleaned.</p>
+                </div>
+                <button class="btn btn-link" data-jump="ongoing" type="button">View all →</button>
+              </div>
+              <div class="complaint-list" id="dashboard-ongoing-list"></div>
+            </div>
+
+            <div class="panel map-panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Complaint Location Map</h2>
+                  <p class="muted" id="dashboard-map-caption">Click any complaint or pin to inspect its spot.</p>
+                </div>
+                <button class="btn btn-link" data-jump="map" type="button">Full map →</button>
+              </div>
+              <div class="map-frame" id="dashboard-map-container"></div>
+              <div class="map-selected-card" id="dashboard-map-details"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Recent History</h2>
+                <p class="muted">Latest resolved or closed complaints.</p>
+              </div>
+              <button class="btn btn-link" data-jump="history" type="button">Full history →</button>
+            </div>
+            <div class="table-wrap" id="dashboard-history-preview"></div>
+          </div>
+        </section>
+
+        <!-- PAGE 2: ONGOING COMPLAINTS -->
+        <section class="page" id="page-ongoing">
+          <div class="toolbar">
+            <div class="filter-pills" id="ongoing-priority-filters">
+              <button class="pill active" data-priority="all" type="button">All Priorities</button>
+              <button class="pill" data-priority="high" type="button">High</button>
+              <button class="pill" data-priority="medium" type="button">Medium</button>
+              <button class="pill" data-priority="low" type="button">Low</button>
+            </div>
+            <p class="muted" id="ongoing-summary-text"></p>
+          </div>
+          <div class="complaint-cards-grid" id="ongoing-full-list"></div>
+        </section>
+
+        <!-- PAGE 3: COMPLAINTS HISTORY -->
+        <section class="page" id="page-history">
+          <div class="toolbar">
+            <div class="filter-pills" id="history-status-filters">
+              <button class="pill active" data-status="all" type="button">All</button>
+              <button class="pill" data-status="resolved" type="button">Cleaned &amp; Verified</button>
+              <button class="pill" data-status="closed_unverified" type="button">Closed (Other)</button>
+            </div>
+            <div class="search-box">
+              <input type="search" id="history-search" placeholder="Search by ID, ward, or location..." />
+            </div>
+          </div>
+          <div class="panel">
+            <div class="table-wrap" id="history-table-container"></div>
+          </div>
+        </section>
+
+        <!-- PAGE 4: FULL MAP VIEW -->
+        <section class="page" id="page-map">
+          <div class="map-page-layout">
+            <div class="panel map-sidebar-list">
+              <div class="panel-header">
+                <div>
+                  <h2>All Mapped Complaints</h2>
+                  <p class="muted">Select one to focus on the map.</p>
+                </div>
+              </div>
+              <div class="map-complaint-picker" id="map-page-list"></div>
+            </div>
+            <div class="panel map-panel-large">
+              <div class="panel-header">
+                <div>
+                  <h2>Complaint Locations</h2>
+                  <p class="muted">Pin color reflects priority; dashed ring shows GPS accuracy.</p>
+                </div>
+                <div class="map-legend">
+                  <span><i class="dot dot-high"></i>High</span>
+                  <span><i class="dot dot-medium"></i>Medium</span>
+                  <span><i class="dot dot-low"></i>Low</span>
+                  <span><i class="dot dot-resolved"></i>Cleaned</span>
+                </div>
+              </div>
+              <div class="map-frame map-frame-tall" id="full-map-container"></div>
+              <div class="map-selected-card" id="full-map-details"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Acknowledgment Modal -->
+  <div class="modal-overlay" id="ack-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ack-modal-title">
+      <div class="modal-header">
+        <h3 id="ack-modal-title">Verify Area Cleanup</h3>
+        <button class="icon-close" data-close-modal="ack-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="ack-modal-desc" class="muted"></p>
+        <div class="ack-choice-group">
+          <label class="ack-option">
+            <input type="radio" name="ack-status" value="cleaned" checked />
+            <div class="ack-option-card ack-yes">
+              <strong>Yes, garbage is cleaned</strong>
+              <span>Marks this complaint as Resolved &amp; Verified and moves it to History.</span>
+            </div>
+          </label>
+          <label class="ack-option">
+            <input type="radio" name="ack-status" value="not_cleaned" />
+            <div class="ack-option-card ack-no">
+              <strong>No, garbage is still there</strong>
+              <span>Keeps it Ongoing and flags it as "Not Cleaned — Needs Re-check".</span>
+            </div>
+          </label>
+        </div>
+        <label class="field-label" for="ack-note">Optional note (e.g., partial cleanup, bin still overflowing)</label>
+        <textarea id="ack-note" rows="3" placeholder="Add a short observation..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="ack-modal" type="button">Cancel</button>
+        <button class="btn btn-primary" id="ack-submit-btn" type="button">Submit Acknowledgment</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Complaint Modal (Photo + Short Note only; automatic 3-tier location detection) -->
+  <div class="modal-overlay" id="new-complaint-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="new-modal-title">
+      <div class="modal-header">
+        <h3 id="new-modal-title">Register New Complaint</h3>
+        <button class="icon-close" data-close-modal="new-complaint-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="new-complaint-form">
+        <div class="modal-body">
+          <!-- 1. Photo Capture or Upload -->
+          <div>
+            <span class="field-label">1. Garbage Photo <span class="required-dot">*</span></span>
+            <div class="photo-input-actions">
+              <button class="btn btn-outline btn-sm" id="start-camera-btn" type="button">Use Live Camera</button>
+              <label class="btn btn-outline btn-sm file-upload-label" for="nc-photo-file">Upload Photo</label>
+              <input id="nc-photo-file" type="file" accept="image/*" hidden />
+            </div>
+
+            <!-- Live Camera Viewfinder -->
+            <div class="camera-box" id="camera-box" hidden>
+              <video id="camera-video" autoplay playsinline muted></video>
+              <div class="camera-controls">
+                <button class="btn btn-primary btn-sm" id="snap-photo-btn" type="button">Capture Photo</button>
+                <button class="btn btn-ghost btn-sm" id="stop-camera-btn" type="button">Cancel Camera</button>
+              </div>
+            </div>
+
+            <!-- Photo Preview -->
+            <div class="photo-preview-box" id="photo-preview-box" hidden>
+              <img id="photo-preview-img" alt="Selected garbage photo preview" />
+              <div class="photo-preview-bar">
+                <span id="photo-preview-meta" class="muted">Photo attached</span>
+                <button class="btn btn-link btn-sm" id="clear-photo-btn" type="button">Remove</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Short Note -->
+          <div>
+            <label class="field-label" for="nc-note">2. Short Note</label>
+            <textarea id="nc-note" rows="2" placeholder="Optional brief note (e.g., Plastic waste pile near the bus stop)"></textarea>
+          </div>
+
+          <!-- 3. Automatic Location Detection Status -->
+          <div class="location-status-box" id="location-status-box">
+            <div class="location-status-header">
+              <div>
+                <strong id="loc-status-title">Detecting location automatically...</strong>
+                <p class="muted" id="loc-status-detail">Requesting browser GPS permission.</p>
+              </div>
+              <button class="btn btn-ack btn-sm" id="toggle-manual-map-btn" type="button">Pick on Map</button>
+            </div>
+            <div class="location-meta-chips" id="loc-meta-chips"></div>
+          </div>
+
+          <!-- Manual Map Location Picker (shown when GPS/EXIF unavailable, uncertain, or requested) -->
+          <div class="manual-picker-box" id="manual-picker-box" hidden>
+            <div class="manual-picker-top">
+              <span class="field-label">Move map under the pin or search a nearby place</span>
+              <button class="btn btn-outline btn-sm" id="picker-current-loc-btn" type="button">Use Current Location</button>
+            </div>
+
+            <!-- Nearby Location Search Bar -->
+            <div class="picker-search-wrap">
+              <div class="picker-search-input-row">
+                <input
+                  type="search"
+                  id="picker-search-input"
+                  placeholder="Search street, landmark, building, or area..."
+                  autocomplete="off"
+                />
+              </div>
+              <div class="picker-suggestions" id="picker-suggestions" role="listbox" hidden></div>
+            </div>
+
+            <div class="picker-map-frame" id="manual-picker-map"></div>
+            <div class="manual-picker-footer">
+              <span class="muted" id="picker-coords-readout">Pin: 12.971600, 77.594600</span>
+              <button class="btn btn-ack btn-sm" id="confirm-pin-btn" type="button">Confirm Location</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost" data-close-modal="new-complaint-modal" type="button">Cancel</button>
+          <button class="btn btn-primary" id="submit-complaint-btn" type="submit">Submit Complaint</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./env.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
