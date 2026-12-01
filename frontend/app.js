@@ -1,0 +1,1364 @@
+import {
+  loadComplaints,
+  saveComplaints,
+  resetComplaints,
+  ONGOING_STATUSES,
+  statusLabel,
+} from "./data.js";
+import { ComplaintMapView, LocationPickerMap } from "./map.js";
+import {
+  BrowserLocationWatcher,
+  extractExifGpsFromFile,
+  locationSourceLabel,
+  searchNearbyLocations,
+  validateBrowserFix,
+} from "./location.js";
+import {
+  getActiveSession,
+  isAuthReady,
+  loginWithPassword,
+  logoutUser,
+  registerWithEmail,
+  resendRegistrationOtp,
+  sendPasswordReset,
+  subscribeAuthChanges,
+  updateUserPassword,
+  validatePasswordStrength,
+  verifyRegistrationOtp,
+} from "./auth.js";
+
+const PAGE_META = {
+  dashboard: {
+    title: "Dashboard",
+    subtitle: "Overview of your registered complaints, cleanup checks, and locations.",
+  },
+  ongoing: {
+    title: "Ongoing Complaints",
+    subtitle: "Review active complaints and confirm if the garbage is actually cleaned.",
+  },
+  history: {
+    title: "Complaints History",
+    subtitle: "Past complaints that were cleaned, verified, or closed.",
+  },
+  map: {
+    title: "Complaint Map",
+    subtitle: "Explore registered garbage locations and GPS accuracy details.",
+  },
+};
+
+const state = {
+  complaints: loadComplaints(),
+  activePage: "dashboard",
+  selectedId: null,
+  ongoingPriorityFilter: "all",
+  historyStatusFilter: "all",
+  historySearch: "",
+  ackTargetId: null,
+};
+
+state.selectedId = state.complaints[0]?.id ?? null;
+
+// Map instances
+let dashboardMap = null;
+let fullMap = null;
+
+// DOM helpers
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function showToast(message) {
+  const toast = $("#toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    toast.hidden = true;
+  }, 3000);
+}
+
+function getOngoing() {
+  return state.complaints.filter((c) => ONGOING_STATUSES.has(c.status));
+}
+
+function getHistory() {
+  return state.complaints.filter((c) => !ONGOING_STATUSES.has(c.status));
+}
+
+function formatNow() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function navigate(page) {
+  if (!PAGE_META[page]) page = "dashboard";
+  state.activePage = page;
+
+  $$(".page").forEach((el) => el.classList.toggle("active", el.id === `page-${page}`));
+  $$(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
+
+  $("#page-title").textContent = PAGE_META[page].title;
+  $("#page-subtitle").textContent = PAGE_META[page].subtitle;
+
+  closeMobileNav();
+
+  if (page === "dashboard") dashboardMap?.resize();
+  if (page === "map") fullMap?.resize();
+}
+
+function closeMobileNav() {
+  $("#sidebar").classList.remove("open");
+  $("#sidebar-backdrop").classList.remove("open");
+}
+
+function selectComplaint(id, jumpToMap = false) {
+  state.selectedId = id;
+  renderAll();
+  dashboardMap?.focus(id);
+  fullMap?.focus(id);
+  if (jumpToMap) {
+    navigate("map");
+    setTimeout(() => fullMap?.focus(id), 80);
+  }
+}
+
+function openAckModal(id) {
+  const item = state.complaints.find((c) => c.id === id);
+  if (!item) return;
+  state.ackTargetId = id;
+  $("#ack-modal-title").textContent = `Acknowledge Cleanup — ${item.id}`;
+  $("#ack-modal-desc").textContent = `${item.title} (${item.ward}). Has the garbage actually been cleaned in this area?`;
+  $("#ack-note").value = "";
+  const yesRadio = document.querySelector('input[name="ack-status"][value="cleaned"]');
+  if (yesRadio) yesRadio.checked = true;
+  $("#ack-modal").hidden = false;
+}
+
+function submitAck() {
+  const item = state.complaints.find((c) => c.id === state.ackTargetId);
+  if (!item) return;
+
+  const choice = document.querySelector('input[name="ack-status"]:checked')?.value || "cleaned";
+  const note = $("#ack-note").value.trim();
+  const now = formatNow();
+
+  if (choice === "cleaned") {
+    item.status = "resolved";
+    item.updatedAt = now;
+    item.acknowledgment = {
+      cleaned: true,
+      note: note || "Confirmed cleaned by citizen.",
+      at: now,
+    };
+    showToast(`${item.id} marked as Cleaned & Verified and moved to History.`);
+  } else {
+    item.status = "reopened";
+    item.updatedAt = now;
+    item.authorityNote = "Citizen reported garbage is still present — re-check requested.";
+    item.acknowledgment = {
+      cleaned: false,
+      note: note || "Garbage is still in the area.",
+      at: now,
+    };
+    showToast(`${item.id} flagged as Not Cleaned. Kept in Ongoing.`);
+  }
+
+  saveComplaints(state.complaints);
+  $("#ack-modal").hidden = true;
+  state.ackTargetId = null;
+  renderAll();
+}
+
+function createComplaintCard(c, compact = false) {
+  const isSelected = c.id === state.selectedId;
+  const card = document.createElement("article");
+  card.className = `complaint-card${isSelected ? " selected" : ""}`;
+
+  const ackPrompt =
+    c.status === "awaiting_ack"
+      ? `<div class="ack-banner"><strong>Cleanup check needed:</strong> ${c.authorityNote}</div>`
+      : c.status === "reopened" && c.acknowledgment?.note
+      ? `<div class="ack-banner"><strong>Your last check (${c.acknowledgment.at}):</strong> ${c.acknowledgment.note}</div>`
+      : "";
+
+  card.innerHTML = `
+    <div class="complaint-top">
+      <span class="complaint-id">${c.id}</span>
+      <div class="badge-group">
+        <span class="badge badge-${c.priority}">${c.priority} priority</span>
+        <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
+      </div>
+    </div>
+    ${!compact && c.photoDataUrl ? `<img class="complaint-thumb" src="${c.photoDataUrl}" alt="Complaint photo for ${c.id}" />` : ""}
+    <h3 class="complaint-title">${c.title}</h3>
+    <div class="complaint-meta">
+      <span><strong>Ward:</strong> ${c.ward}</span>
+      <span><strong>Location:</strong> ${c.address}</span>
+      ${c.location?.source ? `<span><strong>Loc Source:</strong> ${locationSourceLabel(c.location.source)}${c.location.confirmed ? " (Confirmed)" : " (Needs Review)"}</span>` : ""}
+      ${compact ? "" : `<span><strong>Est. Volume:</strong> ${c.volumeBand}</span>`}
+      <span><strong>Reported:</strong> ${c.createdAt}</span>
+    </div>
+    ${ackPrompt}
+    <div class="complaint-actions">
+      <button class="btn btn-ack btn-sm" data-ack="${c.id}" type="button">
+        Acknowledge Cleanup
+      </button>
+      <button class="btn btn-outline btn-sm" data-focus="${c.id}" type="button">
+        Show on Map
+      </button>
+    </div>
+  `;
+
+  card.querySelector(`[data-ack="${c.id}"]`).addEventListener("click", () => openAckModal(c.id));
+  card.querySelector(`[data-focus="${c.id}"]`).addEventListener("click", () => {
+    selectComplaint(c.id, !compact);
+  });
+
+  return card;
+}
+
+function renderMapDetails(container) {
+  const item = state.complaints.find((c) => c.id === state.selectedId) || state.complaints[0];
+  if (!item) {
+    container.innerHTML = `<span class="muted">No complaint selected.</span>`;
+    return;
+  }
+
+  const isOngoing = ONGOING_STATUSES.has(item.status);
+  const srcText = item.location?.source
+    ? ` · ${locationSourceLabel(item.location.source)}${item.location.confirmed ? " ✓" : " (unconfirmed)"}`
+    : "";
+  const accText = item.accuracy_m != null ? ` (±${item.accuracy_m} m)` : "";
+  container.innerHTML = `
+    <div>
+      <strong>${item.id} · ${item.title}</strong>
+      <div class="muted">${item.address} (${item.ward}) · GPS: ${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}${accText}${srcText}</div>
+    </div>
+    <div class="badge-group">
+      <span class="badge badge-${item.status}">${statusLabel(item.status)}</span>
+      ${isOngoing ? `<button class="btn btn-ack btn-sm" data-map-ack="${item.id}" type="button">Acknowledge</button>` : ""}
+    </div>
+  `;
+
+  const ackBtn = container.querySelector(`[data-map-ack="${item.id}"]`);
+  if (ackBtn) ackBtn.addEventListener("click", () => openAckModal(item.id));
+}
+
+function renderStats() {
+  const ongoing = getOngoing();
+  const awaiting = ongoing.filter((c) => c.status === "awaiting_ack").length;
+  const resolved = state.complaints.filter((c) => c.status === "resolved").length;
+
+  $("#nav-ongoing-count").textContent = ongoing.length;
+
+  $("#dashboard-stats").innerHTML = `
+    <div class="stat-card accent-forest">
+      <div class="stat-label">Total Registered</div>
+      <div class="stat-value">${state.complaints.length}</div>
+      <div class="stat-hint">All complaints filed by you</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Ongoing</div>
+      <div class="stat-value">${ongoing.length}</div>
+      <div class="stat-hint">Active or waiting cleanup</div>
+    </div>
+    <div class="stat-card accent-cream">
+      <div class="stat-label">Needs Your Check</div>
+      <div class="stat-value">${awaiting}</div>
+      <div class="stat-hint">Confirm if actually cleaned</div>
+    </div>
+    <div class="stat-card accent-warn">
+      <div class="stat-label">Cleaned &amp; Verified</div>
+      <div class="stat-value">${resolved}</div>
+      <div class="stat-hint">Confirmed resolved spots</div>
+    </div>
+  `;
+}
+
+function renderDashboard() {
+  const ongoing = getOngoing();
+  const listEl = $("#dashboard-ongoing-list");
+  listEl.innerHTML = "";
+
+  if (!ongoing.length) {
+    listEl.innerHTML = `<div class="empty-state">No ongoing complaints right now. All spots are verified!</div>`;
+  } else {
+    ongoing.slice(0, 3).forEach((c) => listEl.appendChild(createComplaintCard(c, true)));
+  }
+
+  // Recent history preview
+  const history = getHistory().slice(0, 3);
+  $("#dashboard-history-preview").innerHTML = renderHistoryTableMarkup(history);
+  wireHistoryTableActions($("#dashboard-history-preview"));
+}
+
+function renderOngoingPage() {
+  const ongoing = getOngoing().filter(
+    (c) => state.ongoingPriorityFilter === "all" || c.priority === state.ongoingPriorityFilter
+  );
+
+  $("#ongoing-summary-text").textContent = `Showing ${ongoing.length} ongoing complaint${ongoing.length === 1 ? "" : "s"}`;
+
+  const container = $("#ongoing-full-list");
+  container.innerHTML = "";
+
+  if (!ongoing.length) {
+    container.innerHTML = `<div class="empty-state">No ongoing complaints match this filter.</div>`;
+    return;
+  }
+
+  ongoing.forEach((c) => container.appendChild(createComplaintCard(c, false)));
+}
+
+function renderHistoryTableMarkup(items) {
+  if (!items.length) {
+    return `<div class="empty-state">No complaint history matches your filter.</div>`;
+  }
+
+  const rows = items
+    .map(
+      (c) => `
+      <tr>
+        <td><span class="complaint-id">${c.id}</span></td>
+        <td>
+          <strong>${c.title}</strong>
+          <div class="muted">${c.address}</div>
+        </td>
+        <td>${c.ward}</td>
+        <td><span class="badge badge-${c.priority}">${c.priority}</span></td>
+        <td><span class="badge badge-${c.status}">${statusLabel(c.status)}</span></td>
+        <td>${c.updatedAt}</td>
+        <td>
+          <button class="btn btn-outline btn-sm" data-table-map="${c.id}" type="button">Map</button>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
+
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Complaint</th>
+          <th>Ward</th>
+          <th>Priority</th>
+          <th>Status</th>
+          <th>Last Updated</th>
+          <th>Location</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+function wireHistoryTableActions(container) {
+  container.querySelectorAll("[data-table-map]").forEach((btn) => {
+    btn.addEventListener("click", () => selectComplaint(btn.dataset.tableMap, true));
+  });
+}
+
+function renderHistoryPage() {
+  const query = state.historySearch.trim().toLowerCase();
+  const items = getHistory().filter((c) => {
+    const statusOk = state.historyStatusFilter === "all" || c.status === state.historyStatusFilter;
+    const textOk =
+      !query ||
+      c.id.toLowerCase().includes(query) ||
+      c.title.toLowerCase().includes(query) ||
+      c.ward.toLowerCase().includes(query) ||
+      c.address.toLowerCase().includes(query);
+    return statusOk && textOk;
+  });
+
+  const container = $("#history-table-container");
+  container.innerHTML = renderHistoryTableMarkup(items);
+  wireHistoryTableActions(container);
+}
+
+function renderMapPageList() {
+  const list = $("#map-page-list");
+  list.innerHTML = "";
+
+  state.complaints.forEach((c) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `picker-item${c.id === state.selectedId ? " active" : ""}`;
+    btn.innerHTML = `
+      <div class="complaint-top">
+        <span class="complaint-id">${c.id}</span>
+        <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
+      </div>
+      <strong>${c.title}</strong>
+      <span>${c.ward} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}</span>
+    `;
+    btn.addEventListener("click", () => selectComplaint(c.id, false));
+    list.appendChild(btn);
+  });
+}
+
+function renderAll() {
+  renderStats();
+  renderDashboard();
+  renderOngoingPage();
+  renderHistoryPage();
+  renderMapPageList();
+
+  dashboardMap?.update(state.complaints, state.selectedId);
+  fullMap?.update(state.complaints, state.selectedId);
+
+  renderMapDetails($("#dashboard-map-details"));
+  renderMapDetails($("#full-map-details"));
+}
+
+function setupEvents() {
+  // Navigation
+  $$(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => navigate(btn.dataset.page));
+  });
+  $$("[data-jump]").forEach((btn) => {
+    btn.addEventListener("click", () => navigate(btn.dataset.jump));
+  });
+
+  // Mobile sidebar
+  $("#menu-toggle").addEventListener("click", () => {
+    $("#sidebar").classList.toggle("open");
+    $("#sidebar-backdrop").classList.toggle("open");
+  });
+  $("#sidebar-backdrop").addEventListener("click", closeMobileNav);
+
+  // Ongoing priority filter
+  $$("#ongoing-priority-filters .pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      $$("#ongoing-priority-filters .pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.ongoingPriorityFilter = pill.dataset.priority;
+      renderOngoingPage();
+    });
+  });
+
+  // History filters & search
+  $$("#history-status-filters .pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      $$("#history-status-filters .pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.historyStatusFilter = pill.dataset.status;
+      renderHistoryPage();
+    });
+  });
+
+  $("#history-search").addEventListener("input", (e) => {
+    state.historySearch = e.target.value;
+    renderHistoryPage();
+  });
+
+  // Modals close
+  $$("[data-close-modal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.closeModal;
+      $(`#${id}`).hidden = true;
+      if (id === "new-complaint-modal") {
+        cleanupNewComplaintSession();
+      }
+    });
+  });
+
+  // Ack submit
+  $("#ack-submit-btn").addEventListener("click", submitAck);
+
+  // New complaint modal (Photo + Note only, with 3-tier location detection)
+  $("#open-new-complaint-btn").addEventListener("click", openNewComplaintModal);
+  $("#start-camera-btn").addEventListener("click", startLiveCamera);
+  $("#stop-camera-btn").addEventListener("click", stopLiveCamera);
+  $("#snap-photo-btn").addEventListener("click", captureLivePhoto);
+  $("#nc-photo-file").addEventListener("change", handlePhotoUpload);
+  $("#clear-photo-btn").addEventListener("click", clearAttachedPhoto);
+  $("#toggle-manual-map-btn").addEventListener("click", () => {
+    const box = $("#manual-picker-box");
+    if (box.hidden) {
+      openManualLocationPicker();
+    } else {
+      box.hidden = true;
+    }
+  });
+  $("#picker-current-loc-btn").addEventListener("click", recenterPickerToCurrentGps);
+  $("#picker-search-input").addEventListener("input", handlePickerSearchInput);
+  $("#picker-search-input").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hidePickerSuggestions();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const first = $("#picker-suggestions .picker-suggestion-item");
+      if (first) first.click();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".picker-search-wrap")) {
+      hidePickerSuggestions();
+    }
+  });
+  $("#confirm-pin-btn").addEventListener("click", confirmManualPin);
+  $("#new-complaint-form").addEventListener("submit", handleNewComplaintSubmit);
+
+  // Reset demo data
+  $("#reset-demo-btn").addEventListener("click", () => {
+    state.complaints = resetComplaints();
+    state.selectedId = state.complaints[0]?.id ?? null;
+    renderAll();
+    showToast("Demo complaints restored.");
+  });
+}
+
+/* ---------- New Complaint Flow (Photo + Note + 3-Tier Location Detection) ---------- */
+
+const draft = {
+  photoDataUrl: null,
+  photoOrigin: null, // "live_camera" | "upload"
+  photoName: null,
+  browserValidation: null,
+  exifLocation: null,
+  manualLocation: null,
+  activeLocation: null,
+  selectedPlaceLabel: null,
+  cameraStream: null,
+  watcher: null,
+  pickerMap: null,
+  searchTimer: null,
+  searchAbort: null,
+};
+
+function openNewComplaintModal() {
+  resetDraftState();
+  $("#new-complaint-modal").hidden = false;
+
+  draft.watcher = new BrowserLocationWatcher({
+    onUpdate: (validation) => {
+      draft.browserValidation = validation;
+      recomputeActiveLocation();
+    },
+    onError: (msg) => {
+      draft.browserValidation = { valid: false, reason: msg };
+      recomputeActiveLocation();
+    },
+  });
+  draft.watcher.start();
+  recomputeActiveLocation();
+}
+
+function resetDraftState() {
+  stopLiveCamera();
+  draft.watcher?.stop();
+  draft.watcher = null;
+  draft.pickerMap?.destroy();
+  draft.pickerMap = null;
+
+  draft.photoDataUrl = null;
+  draft.photoOrigin = null;
+  draft.photoName = null;
+  draft.browserValidation = null;
+  draft.exifLocation = null;
+  draft.manualLocation = null;
+  draft.activeLocation = null;
+  draft.selectedPlaceLabel = null;
+  clearTimeout(draft.searchTimer);
+  draft.searchAbort?.abort();
+  draft.searchAbort = null;
+
+  $("#nc-note").value = "";
+  $("#nc-photo-file").value = "";
+  $("#picker-search-input").value = "";
+  hidePickerSuggestions();
+  $("#photo-preview-box").hidden = true;
+  $("#camera-box").hidden = true;
+  $("#manual-picker-box").hidden = true;
+}
+
+function cleanupNewComplaintSession() {
+  stopLiveCamera();
+  draft.watcher?.stop();
+  draft.watcher = null;
+}
+
+async function startLiveCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast("Live camera is not available in this browser. Use Upload Photo instead.");
+    return;
+  }
+  try {
+    stopLiveCamera();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false,
+    });
+    draft.cameraStream = stream;
+    const video = $("#camera-video");
+    video.srcObject = stream;
+    $("#camera-box").hidden = false;
+  } catch {
+    showToast("Could not access camera. Please allow camera permission or upload a photo.");
+  }
+}
+
+function stopLiveCamera() {
+  if (draft.cameraStream) {
+    draft.cameraStream.getTracks().forEach((t) => t.stop());
+    draft.cameraStream = null;
+  }
+  const video = $("#camera-video");
+  if (video) video.srcObject = null;
+  const box = $("#camera-box");
+  if (box) box.hidden = true;
+}
+
+function captureLivePhoto() {
+  const video = $("#camera-video");
+  if (!video.videoWidth || !video.videoHeight) return;
+
+  const canvas = document.createElement("canvas");
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  draft.photoDataUrl = canvas.toDataURL("image/jpeg", 0.82);
+  draft.photoOrigin = "live_camera";
+  draft.photoName = `live_${Date.now()}.jpg`;
+  draft.exifLocation = null;
+
+  // Lock latest browser GPS freshness check right at capture time
+  if (draft.watcher) {
+    draft.browserValidation = draft.watcher.getCurrentValidation();
+  }
+
+  stopLiveCamera();
+  showPhotoPreview("Captured from live camera");
+  recomputeActiveLocation();
+
+  if (!draft.activeLocation) {
+    openManualLocationPicker();
+  }
+}
+
+async function handlePhotoUpload(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+
+  stopLiveCamera();
+  draft.photoOrigin = "upload";
+  draft.photoName = file.name;
+
+  // Create resized preview so localStorage stays lightweight
+  draft.photoDataUrl = await createThumbnailDataUrl(file);
+  showPhotoPreview(`Uploaded: ${file.name}`);
+
+  // Feature 2: Photo EXIF GPS Extraction (fallback when browser GPS is unavailable)
+  draft.exifLocation = await extractExifGpsFromFile(file);
+  recomputeActiveLocation();
+
+  if (!draft.activeLocation) {
+    openManualLocationPicker();
+  }
+}
+
+function createThumbnailDataUrl(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        const maxDim = 720;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.onerror = () => resolve(null);
+      img.src = reader.result;
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+function showPhotoPreview(metaText) {
+  $("#photo-preview-img").src = draft.photoDataUrl || "";
+  $("#photo-preview-meta").textContent = metaText;
+  $("#photo-preview-box").hidden = false;
+}
+
+function clearAttachedPhoto() {
+  draft.photoDataUrl = null;
+  draft.photoOrigin = null;
+  draft.photoName = null;
+  draft.exifLocation = null;
+  $("#nc-photo-file").value = "";
+  $("#photo-preview-box").hidden = true;
+  recomputeActiveLocation();
+}
+
+function recomputeActiveLocation() {
+  // Priority: 1) Confirmed manual pin (if user explicitly set it), 2) Valid Browser GPS, 3) Photo EXIF GPS
+  if (draft.manualLocation?.confirmed) {
+    draft.activeLocation = draft.manualLocation;
+  } else if (draft.browserValidation?.valid && draft.browserValidation.record) {
+    draft.activeLocation = draft.browserValidation.record;
+  } else if (draft.exifLocation) {
+    draft.activeLocation = draft.exifLocation;
+  } else {
+    draft.activeLocation = null;
+  }
+
+  renderLocationStatusUI();
+}
+
+function renderLocationStatusUI() {
+  const box = $("#location-status-box");
+  const title = $("#loc-status-title");
+  const detail = $("#loc-status-detail");
+  const chips = $("#loc-meta-chips");
+  const toggleBtn = $("#toggle-manual-map-btn");
+
+  box.classList.remove("loc-ok", "loc-warn");
+  chips.innerHTML = "";
+
+  if (draft.activeLocation) {
+    const loc = draft.activeLocation;
+    const isConfirmed = loc.confirmed;
+    box.classList.add(isConfirmed ? "loc-ok" : "loc-warn");
+
+    if (loc.source === "browser_gps") {
+      title.textContent = "Browser GPS location locked";
+      detail.textContent = "Automatically captured with validated accuracy and freshness.";
+      toggleBtn.textContent = "Adjust on Map";
+    } else if (loc.source === "photo_exif") {
+      title.textContent = "Location read from Photo EXIF (fallback)";
+      detail.textContent = "Browser GPS was unavailable. Confirm or adjust this spot on the map if needed.";
+      toggleBtn.textContent = "Confirm on Map";
+    } else {
+      title.textContent = "Manual map pin confirmed";
+      detail.textContent = "Location set by moving the map beneath the centre pin.";
+      toggleBtn.textContent = "Change Pin";
+    }
+
+    const chipItems = [
+      `Source: ${locationSourceLabel(loc.source)}`,
+      `${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`,
+      loc.accuracy_m != null ? `Accuracy: ±${loc.accuracy_m} m` : "Accuracy: N/A",
+      loc.confirmed ? "Status: Confirmed" : "Status: Needs Pin Check",
+    ];
+    chips.innerHTML = chipItems.map((t) => `<span class="loc-chip">${t}</span>`).join("");
+  } else {
+    box.classList.add("loc-warn");
+    title.textContent = "Location uncertain or unavailable";
+    detail.textContent =
+      (draft.browserValidation?.reason || "Waiting for browser GPS...") +
+      " Use the map picker to drop the pin.";
+    toggleBtn.textContent = "Pick on Map";
+  }
+}
+
+function openManualLocationPicker() {
+  const box = $("#manual-picker-box");
+  box.hidden = false;
+
+  const startLat =
+    draft.activeLocation?.lat ??
+    draft.browserValidation?.record?.lat ??
+    12.9716;
+  const startLon =
+    draft.activeLocation?.lon ??
+    draft.browserValidation?.record?.lon ??
+    77.5946;
+
+  if (!draft.pickerMap) {
+    draft.pickerMap = new LocationPickerMap($("#manual-picker-map"), {
+      initialCenter: [startLon, startLat],
+      initialZoom: 15,
+      onMove: ({ lat, lon }) => {
+        $("#picker-coords-readout").textContent = `Pin: ${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+      },
+    });
+  } else {
+    draft.pickerMap.setCenter(startLat, startLon, 15);
+    draft.pickerMap.resize();
+  }
+}
+
+function recenterPickerToCurrentGps() {
+  if (!("geolocation" in navigator)) {
+    showToast("Browser geolocation is not supported on this device.");
+    return;
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const check = validateBrowserFix(pos);
+      draft.browserValidation = check;
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      draft.pickerMap?.setCenter(lat, lon, 16);
+      showToast(check.valid ? `Centered on GPS (±${Math.round(pos.coords.accuracy)} m).` : `Centered on approximate GPS (±${Math.round(pos.coords.accuracy)} m).`);
+    },
+    () => {
+      showToast("Could not fetch current location. Drag the map manually to position the pin.");
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+function hidePickerSuggestions() {
+  const list = $("#picker-suggestions");
+  if (list) {
+    list.hidden = true;
+    list.innerHTML = "";
+  }
+}
+
+function handlePickerSearchInput(e) {
+  const query = e.target.value.trim();
+  clearTimeout(draft.searchTimer);
+  draft.searchAbort?.abort();
+
+  if (query.length < 2) {
+    hidePickerSuggestions();
+    return;
+  }
+
+  const list = $("#picker-suggestions");
+  list.hidden = false;
+  list.innerHTML = `<div class="picker-suggestion-status">Searching nearby places...</div>`;
+
+  draft.searchTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    draft.searchAbort = controller;
+
+    try {
+      const bias = draft.pickerMap?.getCenter() || { lat: 12.9716, lon: 77.5946 };
+      const results = await searchNearbyLocations(query, bias, controller.signal);
+
+      if (!results.length) {
+        list.innerHTML = `<div class="picker-suggestion-status">No matching places found. Try a street or landmark name.</div>`;
+        return;
+      }
+
+      list.innerHTML = "";
+      results.forEach((place) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "picker-suggestion-item";
+        btn.setAttribute("role", "option");
+        btn.innerHTML = `<strong>${place.name}</strong><span>${place.subtitle}</span>`;
+        btn.addEventListener("click", () => selectSearchedPlace(place));
+        list.appendChild(btn);
+      });
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        list.innerHTML = `<div class="picker-suggestion-status">Search unavailable right now. Drag the map to place the pin.</div>`;
+      }
+    }
+  }, 280);
+}
+
+function selectSearchedPlace(place) {
+  draft.selectedPlaceLabel = `${place.name}${place.subtitle ? `, ${place.subtitle}` : ""}`;
+  $("#picker-search-input").value = place.name;
+  hidePickerSuggestions();
+
+  draft.pickerMap?.setCenter(place.lat, place.lon, 16);
+  showToast(`Moved map to ${place.name}. Zoom/drag to fine-tune, then click Confirm Location.`);
+}
+
+function confirmManualPin() {
+  if (!draft.pickerMap) return;
+  const { lat, lon } = draft.pickerMap.getCenter();
+  draft.manualLocation = {
+    source: "manual_pin",
+    lat,
+    lon,
+    accuracy_m: null,
+    fix_age_s: null,
+    captured_at: new Date().toISOString(),
+    confirmed: true,
+    place_label: draft.selectedPlaceLabel || null,
+  };
+  $("#manual-picker-box").hidden = true;
+  hidePickerSuggestions();
+  recomputeActiveLocation();
+  showToast(`Location confirmed at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`);
+}
+
+function handleNewComplaintSubmit(e) {
+  e.preventDefault();
+
+  if (!draft.photoDataUrl) {
+    showToast("Please capture or upload a photo of the garbage first.");
+    return;
+  }
+
+  // Re-validate browser GPS freshness if that's the active source
+  if (draft.activeLocation?.source === "browser_gps" && draft.watcher) {
+    const fresh = draft.watcher.getCurrentValidation();
+    if (!fresh.valid) {
+      draft.browserValidation = fresh;
+      recomputeActiveLocation();
+    }
+  }
+
+  if (!draft.activeLocation) {
+    openManualLocationPicker();
+    showToast("Location unavailable — please position the pin on the map and click Confirm Pin Location.");
+    return;
+  }
+
+  const loc = draft.activeLocation;
+  const note = $("#nc-note").value.trim();
+  const nextNum = 105 + state.complaints.length;
+  const now = formatNow();
+
+  const newItem = {
+    id: `CMP-2026-${nextNum}`,
+    title: note || "Roadside garbage reported via photo",
+    ward: "Pending Ward Lookup",
+    address: loc.place_label || `GPS ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`,
+    lat: loc.lat,
+    lon: loc.lon,
+    accuracy_m: loc.accuracy_m,
+    location: { ...loc },
+    photoDataUrl: draft.photoDataUrl,
+    priority: "medium",
+    volumeBand: "Pending SAM 3 + Depth",
+    status: "ongoing",
+    createdAt: now,
+    updatedAt: now,
+    authorityNote: `Queued for SAM 3 detection. Location via ${locationSourceLabel(loc.source)}.`,
+    acknowledgment: null,
+  };
+
+  state.complaints.unshift(newItem);
+  state.selectedId = newItem.id;
+  saveComplaints(state.complaints);
+
+  $("#new-complaint-modal").hidden = true;
+  cleanupNewComplaintSession();
+  renderAll();
+  dashboardMap?.focus(newItem.id);
+  fullMap?.focus(newItem.id);
+  showToast(`Complaint ${newItem.id} submitted (${locationSourceLabel(loc.source)}).`);
+}
+
+// Init
+function ensureMapsInitialized() {
+  if (!dashboardMap) {
+    dashboardMap = new ComplaintMapView($("#dashboard-map-container"), (id) => selectComplaint(id, false));
+  }
+  if (!fullMap) {
+    fullMap = new ComplaintMapView($("#full-map-container"), (id) => selectComplaint(id, false));
+  }
+  dashboardMap.update(state.complaints, state.selectedId);
+  fullMap.update(state.complaints, state.selectedId);
+  setTimeout(() => {
+    dashboardMap?.resize();
+    fullMap?.resize();
+  }, 60);
+}
+
+/* ---------- Supabase Email + Password Auth & Initial OTP Flow ---------- */
+
+const OTP_RESEND_COOLDOWN_SEC = 60;
+
+const authState = {
+  view: "login", // "login" | "register" | "otp" | "forgot" | "reset"
+  pendingEmail: "",
+  previewMode: false,
+  session: null,
+  otpCooldownLeft: 0,
+  otpCooldownTimer: null,
+};
+
+function stopOtpCooldown() {
+  clearInterval(authState.otpCooldownTimer);
+  authState.otpCooldownTimer = null;
+  authState.otpCooldownLeft = 0;
+  const btn = $("#resend-otp-btn");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Resend OTP";
+  }
+}
+
+function startOtpCooldown(seconds = OTP_RESEND_COOLDOWN_SEC) {
+  stopOtpCooldown();
+  authState.otpCooldownLeft = seconds;
+  const btn = $("#resend-otp-btn");
+  if (!btn) return;
+
+  const updateLabel = () => {
+    if (authState.otpCooldownLeft > 0) {
+      btn.disabled = true;
+      btn.textContent = `Resend OTP (${authState.otpCooldownLeft}s)`;
+    } else {
+      stopOtpCooldown();
+    }
+  };
+
+  updateLabel();
+  authState.otpCooldownTimer = setInterval(() => {
+    authState.otpCooldownLeft -= 1;
+    updateLabel();
+  }, 1000);
+}
+
+function setAuthAlert(message = "", type = "error") {
+  const el = $("#auth-alert");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "auth-alert";
+    return;
+  }
+  el.textContent = message;
+  el.className = `auth-alert ${type}`;
+  el.hidden = false;
+}
+
+function setAuthView(view) {
+  authState.view = view;
+  setAuthAlert("");
+  $("#login-verify-unverified-btn").hidden = true;
+
+  const forms = {
+    login: $("#login-form"),
+    register: $("#register-form"),
+    otp: $("#otp-form"),
+    forgot: $("#forgot-form"),
+    reset: $("#reset-password-form"),
+  };
+
+  Object.entries(forms).forEach(([key, form]) => {
+    form.hidden = key !== view;
+  });
+
+  const showTabs = view === "login" || view === "register";
+  $("#auth-tabs").hidden = !showTabs;
+  $$(".auth-tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.authView === view);
+  });
+
+  if (view === "otp") {
+    $("#otp-email-label").textContent = `Enter the 6-digit OTP sent to ${authState.pendingEmail || "your email"}.`;
+    $("#otp-code").value = "";
+    $("#otp-code").focus();
+  } else {
+    stopOtpCooldown();
+  }
+}
+
+function showAuthScreen(view = "login") {
+  $("#app-shell").hidden = true;
+  $("#auth-screen").hidden = false;
+  $("#auth-setup-banner").hidden = isAuthReady();
+  setAuthView(view);
+}
+
+function showAppShell(user = null) {
+  $("#auth-screen").hidden = true;
+  $("#app-shell").hidden = false;
+
+  if (user?.email) {
+    const email = user.email;
+    const fullName = user.user_metadata?.full_name?.trim();
+    const displayName = fullName || email.split("@")[0];
+    const initials = displayName
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase();
+    $("#user-avatar").textContent = initials || "CS";
+    $("#user-display-name").textContent = displayName;
+    $("#user-display-email").textContent = email;
+    $("#signout-btn").textContent = "Sign Out";
+  } else {
+    $("#user-avatar").textContent = "CG";
+    $("#user-display-name").textContent = "Citizen Reporter";
+    $("#user-display-email").textContent = "Preview Mode";
+    $("#signout-btn").textContent = "Sign In / Switch";
+  }
+
+  ensureMapsInitialized();
+  renderAll();
+}
+
+function setBusy(btnSelector, busy, busyLabel, defaultLabel) {
+  const btn = $(btnSelector);
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.textContent = busy ? busyLabel : defaultLabel;
+}
+
+function setupAuthEvents() {
+  $$(".auth-tab").forEach((tab) => {
+    tab.addEventListener("click", () => setAuthView(tab.dataset.authView));
+  });
+
+  $("#goto-forgot-btn").addEventListener("click", () => {
+    $("#forgot-email").value = $("#login-email").value.trim();
+    setAuthView("forgot");
+  });
+
+  $("#forgot-back-btn").addEventListener("click", () => setAuthView("login"));
+  $("#otp-back-btn").addEventListener("click", () => setAuthView("login"));
+
+  $("#continue-preview-btn").addEventListener("click", () => {
+    authState.previewMode = true;
+    showAppShell(null);
+    showToast("Opened in Preview Mode. Add Supabase keys in frontend/config.js to enable live login.");
+  });
+
+  // 1. Login (verified users: email + password only, no OTP)
+  $("#login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthAlert("");
+    $("#login-verify-unverified-btn").hidden = true;
+
+    const email = $("#login-email").value.trim();
+    const password = $("#login-password").value;
+
+    setBusy("#login-submit-btn", true, "Signing in...", "Sign In");
+    const res = await loginWithPassword(email, password);
+    $("#login-password").value = ""; // Never retain password in DOM
+    setBusy("#login-submit-btn", false, "Signing in...", "Sign In");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      if (res.error.code === "unverified_email") {
+        authState.pendingEmail = email;
+        $("#login-verify-unverified-btn").hidden = false;
+      }
+      return;
+    }
+
+    authState.session = res.session;
+    authState.previewMode = false;
+    showAppShell(res.user);
+    showToast("Signed in successfully.");
+  });
+
+  // Unverified email shortcut from Login -> resend OTP & open OTP screen
+  $("#login-verify-unverified-btn").addEventListener("click", async () => {
+    const email = authState.pendingEmail || $("#login-email").value.trim();
+    if (!email) return;
+
+    setBusy("#login-verify-unverified-btn", true, "Sending OTP...", "Resend OTP & Verify Email");
+    const res = await resendRegistrationOtp(email);
+    setBusy("#login-verify-unverified-btn", false, "Sending OTP...", "Resend OTP & Verify Email");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+
+    authState.pendingEmail = email;
+    setAuthView("otp");
+    startOtpCooldown();
+    setAuthAlert("A fresh 6-digit verification OTP has been sent to your email.", "info");
+  });
+
+  // 2. Register (name + email + password -> one-time 6-digit OTP verification)
+  $("#register-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthAlert("");
+
+    const name = $("#reg-name").value.trim();
+    const email = $("#reg-email").value.trim();
+    const password = $("#reg-password").value;
+    const confirm = $("#reg-confirm").value;
+
+    if (!name) {
+      setAuthAlert("Please enter your name.", "error");
+      return;
+    }
+
+    const strengthError = validatePasswordStrength(password);
+    if (strengthError) {
+      setAuthAlert(strengthError, "error");
+      return;
+    }
+    if (password !== confirm) {
+      setAuthAlert("Passwords do not match.", "error");
+      return;
+    }
+
+    setBusy("#register-submit-btn", true, "Sending OTP...", "Send 6-Digit OTP");
+    const res = await registerWithEmail(name, email, password);
+    $("#reg-password").value = "";
+    $("#reg-confirm").value = "";
+    setBusy("#register-submit-btn", false, "Sending OTP...", "Send 6-Digit OTP");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+
+    if (res.needsOtp) {
+      authState.pendingEmail = email;
+      setAuthView("otp");
+      startOtpCooldown();
+      setAuthAlert("6-digit OTP sent! Check your email inbox and enter the code below.", "success");
+    } else if (res.session) {
+      authState.session = res.session;
+      showAppShell(res.user);
+      showToast("Account created and signed in.");
+    }
+  });
+
+  // Keep OTP input strictly numeric (max 6 digits)
+  $("#otp-code").addEventListener("input", (e) => {
+    e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
+  });
+
+  // 3. Initial 6-Digit Email OTP Verification (one-time activation)
+  $("#otp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthAlert("");
+
+    const token = $("#otp-code").value.replace(/\D/g, "").trim();
+    if (!/^\d{6}$/.test(token)) {
+      setAuthAlert("Please enter the 6-digit numeric OTP sent to your email.", "error");
+      return;
+    }
+
+    setBusy("#otp-submit-btn", true, "Verifying...", "Verify & Activate Account");
+    const res = await verifyRegistrationOtp(authState.pendingEmail, token);
+    setBusy("#otp-submit-btn", false, "Verifying...", "Verify & Activate Account");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+
+    $("#otp-code").value = "";
+    stopOtpCooldown();
+    authState.session = res.session;
+    authState.previewMode = false;
+    showAppShell(res.user);
+    showToast("Email verified! Welcome to CleanStreet.");
+  });
+
+  // Resend OTP (with 60s countdown timer)
+  $("#resend-otp-btn").addEventListener("click", async () => {
+    if (!authState.pendingEmail || authState.otpCooldownLeft > 0) return;
+    setBusy("#resend-otp-btn", true, "Sending...", "Resend OTP");
+    const res = await resendRegistrationOtp(authState.pendingEmail);
+
+    if (!res.ok) {
+      setBusy("#resend-otp-btn", false, "Sending...", "Resend OTP");
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+    startOtpCooldown();
+    setAuthAlert("A new 6-digit OTP has been sent to your email.", "success");
+  });
+
+  // 4. Forgot Password (email-based secure reset)
+  $("#forgot-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthAlert("");
+
+    const email = $("#forgot-email").value.trim();
+    setBusy("#forgot-submit-btn", true, "Sending email...", "Send Reset Email");
+    const res = await sendPasswordReset(email);
+    setBusy("#forgot-submit-btn", false, "Sending email...", "Send Reset Email");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+
+    setAuthAlert("Password reset link sent! Check your email to set a new password.", "success");
+  });
+
+  // 5. Complete Password Recovery
+  $("#reset-password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setAuthAlert("");
+
+    const newPwd = $("#new-password").value;
+    const confirmPwd = $("#new-password-confirm").value;
+
+    const strengthError = validatePasswordStrength(newPwd);
+    if (strengthError) {
+      setAuthAlert(strengthError, "error");
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setAuthAlert("Passwords do not match.", "error");
+      return;
+    }
+
+    setBusy("#reset-submit-btn", true, "Updating...", "Update Password");
+    const res = await updateUserPassword(newPwd);
+    $("#new-password").value = "";
+    $("#new-password-confirm").value = "";
+    setBusy("#reset-submit-btn", false, "Updating...", "Update Password");
+
+    if (!res.ok) {
+      setAuthAlert(res.error.message, "error");
+      return;
+    }
+
+    showAppShell(res.user);
+    showToast("Password updated successfully.");
+  });
+
+  // Sign Out
+  $("#signout-btn").addEventListener("click", async () => {
+    if (isAuthReady() && authState.session) {
+      await logoutUser();
+      authState.session = null;
+      showAuthScreen("login");
+      showToast("Signed out.");
+    } else {
+      authState.previewMode = false;
+      showAuthScreen("login");
+    }
+  });
+}
+
+async function initAuthAndApp() {
+  setupEvents();
+  setupAuthEvents();
+
+  if (!isAuthReady()) {
+    showAuthScreen("login");
+    return;
+  }
+
+  subscribeAuthChanges((event, session) => {
+    authState.session = session;
+    if (event === "PASSWORD_RECOVERY") {
+      showAuthScreen("reset");
+      setAuthAlert("Recovery link verified. Choose a new password below.", "info");
+      return;
+    }
+    if (session?.user) {
+      showAppShell(session.user);
+    } else if (!authState.previewMode) {
+      showAuthScreen("login");
+    }
+  });
+
+  const existing = await getActiveSession();
+  if (existing?.user) {
+    authState.session = existing;
+    showAppShell(existing.user);
+  } else {
+    showAuthScreen("login");
+  }
+}
+
+initAuthAndApp();
