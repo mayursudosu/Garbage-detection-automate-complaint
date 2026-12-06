@@ -1,4 +1,7 @@
+import { getSupabaseClient } from "./auth.js";
+
 const STORAGE_KEY = "cleanstreet_complaints_v1";
+const STORAGE_BUCKET = "complaint-photo";
 
 export const INITIAL_COMPLAINTS = [
   {
@@ -153,4 +156,128 @@ export function statusLabel(status) {
     default:
       return status;
   }
+}
+
+function formatIsoToDisplay(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [header, b64] = dataUrl.split(",");
+  const mime = header.match(/:(.*?);/)?.[1] || "image/jpeg";
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
+
+function mapRowToComplaint(row, signedPhotoUrl = null) {
+  return {
+    id: row.code || row.id,
+    dbId: row.id,
+    title: row.title,
+    ward: row.ward,
+    address: row.address,
+    lat: row.lat,
+    lon: row.lon,
+    accuracy_m: row.accuracy_m,
+    location: row.location || {},
+    photoPath: row.photo_path,
+    photoDataUrl: signedPhotoUrl,
+    priority: row.priority || "not_rated",
+    volumeBand: row.volume_band || "Pending AI Check",
+    status: row.status || "ongoing",
+    processingStatus: row.processing_status || "pending",
+    createdAt: formatIsoToDisplay(row.created_at),
+    updatedAt: formatIsoToDisplay(row.updated_at),
+    authorityNote: row.authority_note || "",
+    acknowledgment: row.acknowledgment || null,
+  };
+}
+
+export async function fetchUserComplaints(userId) {
+  const sb = getSupabaseClient();
+  if (!sb || !userId) return null;
+
+  const { data, error } = await sb
+    .from("complaints")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+
+  if (error) throw error;
+
+  const rows = data || [];
+  const paths = rows.map((r) => r.photo_path).filter(Boolean);
+  const urlMap = {};
+  if (paths.length) {
+    const { data: signed } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(paths, 3600);
+    if (Array.isArray(signed)) {
+      signed.forEach((entry) => {
+        if (entry?.path && entry?.signedUrl) urlMap[entry.path] = entry.signedUrl;
+      });
+    }
+  }
+
+  return rows.map((r) => mapRowToComplaint(r, urlMap[r.photo_path] || null));
+}
+
+export async function createRemoteComplaint({ userId, note, loc, photoDataUrl }) {
+  const sb = getSupabaseClient();
+  if (!sb || !userId) throw new Error("Supabase session required.");
+
+  const code = `CMP-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+  const photoPath = `${userId}/${code}.jpg`;
+  const blob = dataUrlToBlob(photoDataUrl);
+
+  const { error: uploadErr } = await sb.storage
+    .from(STORAGE_BUCKET)
+    .upload(photoPath, blob, { contentType: "image/jpeg", upsert: true });
+  if (uploadErr) throw uploadErr;
+
+  const payload = {
+    code,
+    user_id: userId,
+    title: note || "Roadside garbage reported via photo",
+    ward: "Pending Ward Lookup",
+    address: loc.place_label || `GPS ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`,
+    lat: loc.lat,
+    lon: loc.lon,
+    accuracy_m: loc.accuracy_m,
+    location: loc,
+    photo_path: photoPath,
+    priority: "not_rated",
+    volume_band: "Pending SAM 3 check",
+    status: "ongoing",
+    authority_note: "Uploaded. Waiting for SAM 3 AI worker.",
+    browser_gps: loc.source === "browser_gps" ? loc : null,
+    manual_pin: loc.source === "manual_pin" ? loc : null,
+    processing_status: "pending",
+  };
+
+  const { data, error } = await sb.from("complaints").insert(payload).select().single();
+  if (error) throw error;
+
+  const { data: signed } = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(photoPath, 3600);
+  return mapRowToComplaint(data, signed?.signedUrl || photoDataUrl);
+}
+
+export async function updateRemoteComplaintAck(dbId, { status, authorityNote, acknowledgment }) {
+  const sb = getSupabaseClient();
+  if (!sb || !dbId) return;
+
+  const { error } = await sb
+    .from("complaints")
+    .update({
+      status,
+      authority_note: authorityNote,
+      acknowledgment,
+    })
+    .eq("id", dbId);
+
+  if (error) throw error;
 }

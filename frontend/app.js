@@ -1,9 +1,12 @@
 import {
+  createRemoteComplaint,
+  fetchUserComplaints,
   loadComplaints,
   saveComplaints,
   resetComplaints,
   ONGOING_STATUSES,
   statusLabel,
+  updateRemoteComplaintAck,
 } from "./data.js";
 import { ComplaintMapView, LocationPickerMap } from "./map.js";
 import {
@@ -134,7 +137,7 @@ function openAckModal(id) {
   $("#ack-modal").hidden = false;
 }
 
-function submitAck() {
+async function submitAck() {
   const item = state.complaints.find((c) => c.id === state.ackTargetId);
   if (!item) return;
 
@@ -150,7 +153,6 @@ function submitAck() {
       note: note || "Confirmed cleaned by citizen.",
       at: now,
     };
-    showToast(`${item.id} marked as Cleaned & Verified and moved to History.`);
   } else {
     item.status = "reopened";
     item.updatedAt = now;
@@ -160,10 +162,29 @@ function submitAck() {
       note: note || "Garbage is still in the area.",
       at: now,
     };
-    showToast(`${item.id} flagged as Not Cleaned. Kept in Ongoing.`);
   }
 
-  saveComplaints(state.complaints);
+  if (authState.session?.user && item.dbId) {
+    try {
+      await updateRemoteComplaintAck(item.dbId, {
+        status: item.status,
+        authorityNote: item.authorityNote,
+        acknowledgment: item.acknowledgment,
+      });
+    } catch (err) {
+      showToast(`Failed to save acknowledgment: ${err.message || err}`);
+      return;
+    }
+  } else {
+    saveComplaints(state.complaints);
+  }
+
+  showToast(
+    choice === "cleaned"
+      ? `${item.id} marked as Cleaned & Verified and moved to History.`
+      : `${item.id} flagged as Not Cleaned. Kept in Ongoing.`
+  );
+
   $("#ack-modal").hidden = true;
   state.ackTargetId = null;
   renderAll();
@@ -891,7 +912,7 @@ function confirmManualPin() {
   showToast(`Location confirmed at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`);
 }
 
-function handleNewComplaintSubmit(e) {
+async function handleNewComplaintSubmit(e) {
   e.preventDefault();
 
   if (!draft.photoDataUrl) {
@@ -916,38 +937,58 @@ function handleNewComplaintSubmit(e) {
 
   const loc = draft.activeLocation;
   const note = $("#nc-note").value.trim();
-  const nextNum = 105 + state.complaints.length;
-  const now = formatNow();
 
-  const newItem = {
-    id: `CMP-2026-${nextNum}`,
-    title: note || "Roadside garbage reported via photo",
-    ward: "Pending Ward Lookup",
-    address: loc.place_label || `GPS ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`,
-    lat: loc.lat,
-    lon: loc.lon,
-    accuracy_m: loc.accuracy_m,
-    location: { ...loc },
-    photoDataUrl: draft.photoDataUrl,
-    priority: "medium",
-    volumeBand: "Pending SAM 3 + Depth",
-    status: "ongoing",
-    createdAt: now,
-    updatedAt: now,
-    authorityNote: `Queued for SAM 3 detection. Location via ${locationSourceLabel(loc.source)}.`,
-    acknowledgment: null,
-  };
+  if (authState.session?.user) {
+    setBusy("#submit-complaint-btn", true, "Uploading...", "Submit Complaint");
+    try {
+      const created = await createRemoteComplaint({
+        userId: authState.session.user.id,
+        note,
+        loc,
+        photoDataUrl: draft.photoDataUrl,
+      });
+      state.complaints.unshift(created);
+      state.selectedId = created.id;
+      showToast(`Complaint ${created.id} uploaded to Supabase (${locationSourceLabel(loc.source)}).`);
+    } catch (err) {
+      setBusy("#submit-complaint-btn", false, "Uploading...", "Submit Complaint");
+      showToast(`Upload failed: ${err.message || err}`);
+      return;
+    }
+    setBusy("#submit-complaint-btn", false, "Uploading...", "Submit Complaint");
+  } else {
+    const nextNum = 105 + state.complaints.length;
+    const now = formatNow();
+    const newItem = {
+      id: `CMP-2026-${nextNum}`,
+      title: note || "Roadside garbage reported via photo",
+      ward: "Pending Ward Lookup",
+      address: loc.place_label || `GPS ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`,
+      lat: loc.lat,
+      lon: loc.lon,
+      accuracy_m: loc.accuracy_m,
+      location: { ...loc },
+      photoDataUrl: draft.photoDataUrl,
+      priority: "medium",
+      volumeBand: "Pending SAM 3 + Depth",
+      status: "ongoing",
+      createdAt: now,
+      updatedAt: now,
+      authorityNote: `Queued for SAM 3 detection. Location via ${locationSourceLabel(loc.source)}.`,
+      acknowledgment: null,
+    };
 
-  state.complaints.unshift(newItem);
-  state.selectedId = newItem.id;
-  saveComplaints(state.complaints);
+    state.complaints.unshift(newItem);
+    state.selectedId = newItem.id;
+    saveComplaints(state.complaints);
+    showToast(`Complaint ${newItem.id} submitted (${locationSourceLabel(loc.source)}).`);
+  }
 
   $("#new-complaint-modal").hidden = true;
   cleanupNewComplaintSession();
   renderAll();
-  dashboardMap?.focus(newItem.id);
-  fullMap?.focus(newItem.id);
-  showToast(`Complaint ${newItem.id} submitted (${locationSourceLabel(loc.source)}).`);
+  dashboardMap?.focus(state.selectedId);
+  fullMap?.focus(state.selectedId);
 }
 
 // Init
@@ -1064,7 +1105,7 @@ function showAuthScreen(view = "login") {
   setAuthView(view);
 }
 
-function showAppShell(user = null) {
+async function showAppShell(user = null) {
   $("#auth-screen").hidden = true;
   $("#app-shell").hidden = false;
 
@@ -1082,11 +1123,25 @@ function showAppShell(user = null) {
     $("#user-display-name").textContent = displayName;
     $("#user-display-email").textContent = email;
     $("#signout-btn").textContent = "Sign Out";
+    $("#reset-demo-btn").hidden = true;
+
+    try {
+      const remote = await fetchUserComplaints(user.id);
+      if (Array.isArray(remote)) {
+        state.complaints = remote;
+        state.selectedId = remote[0]?.id ?? null;
+      }
+    } catch (err) {
+      showToast(`Could not load complaints from Supabase yet (run backend/supabase_schema.sql).`);
+    }
   } else {
     $("#user-avatar").textContent = "CG";
     $("#user-display-name").textContent = "Citizen Reporter";
     $("#user-display-email").textContent = "Preview Mode";
     $("#signout-btn").textContent = "Sign In / Switch";
+    $("#reset-demo-btn").hidden = false;
+    state.complaints = loadComplaints();
+    state.selectedId = state.complaints[0]?.id ?? null;
   }
 
   ensureMapsInitialized();
