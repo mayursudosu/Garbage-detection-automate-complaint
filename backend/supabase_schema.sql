@@ -31,6 +31,8 @@ create table if not exists public.complaints (
   reportable_garbage boolean,
   needs_review boolean not null default false,
   ai_result jsonb,
+  complaint_draft jsonb,
+  draft_status text not null default 'none' check (draft_status in ('none', 'draft', 'approved', 'filed')),
 
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -41,6 +43,9 @@ create index if not exists idx_complaints_processing_status on public.complaints
 
 -- Migration for databases created before processing_attempts existed (safe to re-run).
 alter table public.complaints add column if not exists processing_attempts integer not null default 0;
+alter table public.complaints add column if not exists complaint_draft jsonb;
+alter table public.complaints add column if not exists draft_status text not null default 'none'
+  check (draft_status in ('none', 'draft', 'approved', 'filed'));
 
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()
