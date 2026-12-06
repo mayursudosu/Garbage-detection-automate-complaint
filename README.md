@@ -1,1 +1,512 @@
-# Garbage-detection-automate-complaint
+<div align="center">
+
+# 🗑️ CleanStreet
+
+**Free, open roadside-garbage detection that turns one photo into a mapped, prioritized civic complaint — powered by Meta SAM 3 on any GPU you have.**
+
+[![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/)
+[![SAM 3](https://img.shields.io/badge/Segmentation-Meta%20SAM%203-0d1117?logo=meta&logoColor=white)](https://github.com/facebookresearch/sam3)
+[![License](https://img.shields.io/badge/License-MIT-green)](#documentation)
+[![Supabase](https://img.shields.io/badge/Backend-Supabase%20Free%20Tier-3fcf8e?logo=supabase&logoColor=white)](https://supabase.com)
+[![Runs on](https://img.shields.io/badge/Runs%20on-GPU%20%7C%20CPU%20%7C%20Colab-orange)](#quickstart)
+
+**No cloud-GPU bills · No paid APIs · No build step · Privacy-first**
+
+</div>
+
+---
+
+## Why CleanStreet?
+
+Citizens see garbage every day — and filing a complaint usually means typing an address into a portal. CleanStreet flips that:
+
+- 📸 **One photo is the whole workflow** — GPS is locked at capture, so location can't drift between photo and upload.
+- 🧠 **Real segmentation, not image labels** — Meta's SAM 3 finds and outlines *every* pile instance with 10 text prompts.
+- ⚡ **Sub-second to ~2s inference** — runs from a laptop GPU all the way to a free Google Colab session.
+- 🗺️ **Map-first results** — colored dots sized by priority, with photo, GPS-accuracy ring and cleanup acknowledgment.
+- 🔐 **Private by default** — per-user database isolation, private photo bucket, doubtful AI results honestly flagged instead of over-confident.
+- 💸 **$0 operating cost** — static frontend + Supabase free tier + your own hardware.
+
+---
+
+## Quickstart
+
+**Three ways to run it — pick yours:**
+
+| 🖥️ Local GPU | 🌐 Google Colab (free) | 🧪 No-DB demo |
+|---|---|---|
+| Conda env + your CUDA GPU | Open notebook, `pip install`, done | One command, zero setup |
+| ~15 min setup | ~5 min | ~1 min |
+| [Full guide ↓](#full-setup-guide) | [Colab guide ↓](#running-on-google-colab) | [See below ↓](#testing-the-pipeline-locally-no-supabase) |
+
+**TL;DR for experienced devs:**
+
+```bash
+git clone https://github.com/mayursudosu/Garbage-detection-automate-complaint.git
+cd Garbage-detection-automate-complaint
+conda create -n sam3 python=3.12 -y && conda activate sam3
+pip install torch --index-url https://download.pytorch.org/whl/cu128  # or your CUDA version
+pip install -r backend/requirements.txt && pip install -e sam3/
+# → create free Supabase project, run backend/supabase_schema.sql in SQL Editor
+# → fill .env  (cp .env.example .env)
+python3 serve_frontend.py                      # terminal 1 → http://localhost:8000
+python backend/worker.py                       # terminal 2 → AI worker, polls every 1s
+```
+
+Full step-by-step (checkpoint access, Supabase auth, OTP email): **[Full Setup Guide ↓](#full-setup-guide)**
+
+---
+
+## How It Works
+
+```
+ 📱 CAPTURE          ☁️ SUPABASE              🖥️ AI WORKER (any GPU/CPU)         🗺️ RESULT
+┌────────────┐      ┌──────────────┐         ┌────────────────────────┐         ┌──────────────┐
+│ Camera +   │─────▶│ Photo in     │────────▶│ SAM 3 · 10 prompts     │────────▶│ Priority dot │
+│ GPS locked │      │ private      │  poll   │ → mask merging         │  write  │ on the map   │
+│ at click   │      │ bucket +     │  1/s    │ → area + count bands   │  back   │ + photo      │
+└────────────┘      │ pending row  │         │ → result.json + masks  │         │ + ack flow   │
+                    └──────────────┘         └────────────────────────┘         └──────────────┘
+```
+
+**The journey of one complaint:**
+
+1. **Capture** — citizen opens the camera in the browser; GPS is read *while the camera is open* (browser GPS → photo EXIF → manual pin, in that order).
+2. **Upload** — photo → private Supabase Storage bucket; complaint row inserted with `processing_status = 'pending'`.
+3. **Detect** — the worker polls every second, locks one job, runs SAM 3 with 10 prompts (`"garbage pile"`, `"plastic bottle"`, …), merges overlapping masks into distinct piles with union-find.
+4. **Rank** — priority comes from masks only: **area band + pile-count band** (no depth model, no invented m³ numbers). Borderline or low-confidence results are flagged **Needs Review**.
+5. **Map** — colored dot (red/amber/green, grey = needs review), photo, accuracy circle. Citizens confirm whether cleanup actually happened.
+6. **File** — the app drafts complaint text; a human approves and submits through the official channel.
+
+<details>
+<summary><b>Deep-dive: full architecture diagram</b></summary>
+
+```
+┌─────────────────────────  BROWSER (phone / laptop)  ─────────────────────────┐
+│  1. Sign up / log in (email + 6-digit OTP)                                   │
+│  2. Open the camera (live view) or pick a photo                             │
+│  3. Location is locked AT CAPTURE:                                           │
+│        browser GPS  →  photo EXIF GPS  →  manual map pin (fallback)         │
+│  4. Submit → photo to Storage, complaint row with status = 'pending'         │
+└──────────────────────────────────┬───────────────────────────────────────────┘
+                                   ▼
+┌─────────────────────────  AI WORKER (GPU or CPU)  ────────────────────────────┐
+│  5. Poll complaints table (default every 1s)                                 │
+│  6. Lock one pending job, download the photo                                │
+│  7. SAM 3 · 10 text prompts → merged into distinct piles                    │
+│  8. Priority: area band + pile-count band → low/medium/high/needs review    │
+│  9. Save mask_1..N.png + overlay.png + result.json                          │
+│ 10. Upload artifacts, write AI results back to the DB                        │
+└──────────────────────────────────┬───────────────────────────────────────────┘
+                                   ▼
+┌─────────────────────────  BACK IN THE BROWSER  ─────────────────────────────┐
+│ 11. Complaint shows real priority  ·  12. Colored map dot + photo           │
+│ 13. Citizen acknowledges cleanup  ·  14. Assisted complaint filing          │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+</details>
+
+---
+
+## 📊 Results
+
+Measured on the TACO-50 benchmark (Phase 0) and real roadside photos:
+
+| Metric | Value |
+|---|---|
+| **Recall** | **88 %** (target ≥ 75 % ✅) |
+| **Precision** | 100 % on TACO (unproven until clean-road negatives added) |
+| **F1 score** | **0.94** |
+| **Mean mask IoU** | 0.51 |
+| **Inference** | ~0.7–2.2 s / image |
+| **Peak VRAM** | ~4.2 GB (fits any 6 GB+ GPU; runs on CPU too) |
+| **Mask merging** | 158 raw prompt detections → 6 distinct piles |
+
+> 💡 Prompt strategy matters: 10 concrete prompts (`"plastic bottle"`, `"plastic wrapper"`, `"aluminum can"`…) + confidence threshold 0.35 lifted recall from **54 % → 88 %** on the same images.
+
+**Compatibility matrix**
+
+| Environment | Status |
+|---|---|
+| NVIDIA GPU 6 GB+ (laptop or desktop) | ✅ Primary target — bfloat16 autocast |
+| Google Colab (free T4) | ✅ Notebook flow below |
+| NVIDIA GPU 8 GB+ | ✅ Headroom for batch experiments |
+| CPU-only machine | ✅ Works via `--cpu`, slower (~10–30 s/img) |
+| Apple Silicon / ROCm | ⚠️ Untested — SAM 3 upstream may support it |
+
+---
+
+## Project Structure
+
+> Every file, and what it actually does.
+
+```
+sam3/
+│
+├── README.md                          ← You are here
+├── git_commit.md                      ← What is/isn't in git, and why (no secrets, no weights)
+├── COMMANDS.md                        ← Copy-paste command cheat sheet
+├── markdown.md                        ← Day-by-day project change log
+├── Roadside_Garbage_Detector_Project_Plan.md   ← Full design doc & timeline
+│
+├── serve_frontend.py                  ← Local dev server: serves frontend/ + injects .env as /env.js
+├── .env / .env.example                ← Supabase URL + keys (real file is gitignored)
+│
+├── frontend/                          ── WEB APP (no build step) ──
+│   ├── index.html                     ← Single-page app: auth screen, 4 views, modals
+│   ├── styles.css                     ← Theme (forest / sage / sand / cream)
+│   ├── config.js                      ← Reads public Supabase config from window globals
+│   ├── auth.js                        ← Sign up (name/email/password + OTP), login, reset, session
+│   ├── app.js                         ← Main controller: views, complaint flow, ack modal, rendering
+│   ├── data.js                        ← localStorage demo data  +  Supabase CRUD (upload/fetch/ack)
+│   ├── location.js                    ← GPS watcher (accuracy + freshness checks) + EXIF fallback
+│   ├── map.js                         ← MapLibre map + offline SVG fallback, pin colors
+│   └── env.js                         ← Generated at runtime from .env (gitignored)
+│
+├── backend/                           ── AI WORKER (runs anywhere Python does) ──
+│   ├── worker.py                      ← Polling loop: lock job → process → upload results
+│   ├── run_local.py                   ← Run the whole pipeline on one image, no Supabase needed
+│   ├── requirements.txt               ← Python deps (torch, supabase, ...)
+│   ├── .env / .env.example            ← Worker credentials + poll interval
+│   ├── supabase_schema.sql            ← complaints table + RLS policies + private photo bucket
+│   │
+│   ├── ai/
+│   │   ├── detector.py                ← SAM 3 wrapper: 10 prompts, bfloat16, mask merging, stats
+│   │   ├── priority.py                ← Mask-only priority: area band + pile-count band
+│   │   └── volume_estimator.py        ← Per-pile 2D size signals (area ratio, edge cutoff)
+│   │
+│   ├── services/
+│   │   ├── job_processor.py           ← Orchestrates: validate → detect → prioritize → result.json
+│   │   ├── supabase_client.py         ← Loads .env, builds the service-role client
+│   │   └── storage.py                 ← Download photos / upload masks & overlays
+│   │
+│   ├── utils/
+│   │   ├── image_utils.py             ← EXIF-safe loading, mask PNGs, overlay rendering
+│   │   └── validation.py              ← Location checks + "is this reportable garbage?" rules
+│   │
+│   └── outputs/                       ← Per-job results (gitignored): result.json, overlay, masks
+│
+├── eval_sam3/                         ── PHASE 0 EVALUATION ──
+│   ├── config.py                      ← Paths, prompts, split ratios, precision/recall targets
+│   ├── download_taco.py               ← Parallel TACO litter-dataset downloader
+│   ├── prepare_dataset.py             ← Leakage-free 60/20/20 train/val/test splits
+│   ├── run_inference.py               ← Multi-prompt GPU benchmark with latency + VRAM logging
+│   ├── evaluate.py                    ← Precision / Recall / F1 / Mask IoU / threshold sweeping
+│   └── report.py                      ← Interactive gallery.html to visually review every mask
+│
+├── test_sam3.py                       ← Original single-image SAM 3 + location test script
+├── location_utils.py                  ← Shared GPS validation & EXIF extraction (used by backend)
+│
+├── sam3/                              ← Upstream facebookresearch/sam3 repo (cloned, gitignored)
+├── images/, outputs/, models/         ← Sample photo, mask outputs, model weights (gitignored)
+├── datasets/, eval_outputs/           ← TACO data + evaluation results (gitignored)
+└── backend/outputs/                   ← Worker job results (gitignored)
+```
+
+---
+
+## Full Setup Guide
+
+### Prerequisites
+
+| Requirement | Details |
+|---|---|
+| **NVIDIA GPU** | 6 GB+ VRAM recommended — *any* generation; CPU fallback exists |
+| **Python** | 3.12 via conda (system Python usually lacks torch) |
+| **conda** | Miniconda / Anaconda |
+| **Supabase account** | Free tier → [supabase.com](https://supabase.com) |
+| **Resend account** | Free tier, for OTP emails → [resend.com](https://resend.com) (or any SMTP) |
+| **SAM 3 checkpoint** | Request access → [facebook/sam3](https://huggingface.co/facebook/sam3) |
+| **Node.js** | Optional, only for `node --check` syntax checks |
+
+### 1. Clone & Enter the Project
+
+```bash
+git clone https://github.com/mayursudosu/Garbage-detection-automate-complaint.git
+cd Garbage-detection-automate-complaint
+```
+
+### 2. Create the Conda Environment
+
+```bash
+conda create -n sam3 python=3.12 -y
+conda activate sam3
+
+# PyTorch — choose the wheel matching YOUR CUDA version (check: nvcc --version)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# CPU-only machine?  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+# Backend dependencies + SAM 3
+pip install -r backend/requirements.txt
+git clone https://github.com/facebookresearch/sam3.git
+pip install -e sam3/
+```
+
+Sanity check — you should see your GPU name (or `cpu`):
+
+```bash
+python -c "import torch; print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU mode OK')"
+```
+
+### 3. Get the SAM 3 Checkpoint
+
+1. Request access at **huggingface.co/facebook/sam3** (gated — approval usually takes a day).
+2. Accept the SAM License on the model page (royalty-free, but read the use restrictions).
+3. Download:
+
+```bash
+pip install -U "huggingface_hub[cli]"
+huggingface-cli download facebook/sam3 sam3.pt
+```
+
+4. If it landed outside the default cache, point `DEFAULT_CHECKPOINT` in `backend/ai/detector.py` and `eval_sam3/config.py` at your `sam3.pt`.
+
+### 4. Set Up Supabase (Database + Auth + Storage)
+
+**a) Create a project** at [supabase.com/dashboard](https://supabase.com/dashboard) → note **Project URL** and **anon key**.
+
+**b) Create the schema** — **SQL Editor → New Query**, paste all of `backend/supabase_schema.sql`, **Run**. This creates:
+
+- the `complaints` table (with AI queue columns),
+- per-user Row-Level Security policies,
+- the private `complaint-photo` storage bucket,
+- **and the table-level GRANTs** the worker needs (`service_role` bypasses RLS but still requires GRANTs).
+
+**c) Enable email OTP** — **Authentication → Providers → Email** on; in **Email Templates → Confirm signup** include `{{ .Token }}` so users get a 6-digit code. Connect SMTP under **Authentication → SMTP Settings** (Resend: `smtp.resend.com:465`).
+
+**d) Copy keys** — **Project Settings → API**: Project URL, anon key, **service_role key** (secret!).
+
+### 5. Configure Your `.env`
+
+```bash
+cp .env.example .env
+```
+
+```ini
+SUPABASE_URL=https://YOUR-PROJECT.supabase.co
+SUPABASE_ANON_KEY=your-anon-public-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-secret-key
+```
+
+`backend/.env` controls worker behaviour:
+
+```ini
+WORKER_POLL_INTERVAL_SEC=1
+```
+
+> `.env`, `backend/.env`, and `frontend/env.js` are **gitignored** — never commit them. Only `.example` templates are tracked.
+
+### 6. Run the Frontend
+
+```bash
+conda activate sam3
+python3 serve_frontend.py
+# → http://localhost:8000
+```
+
+`serve_frontend.py` serves `frontend/` **and** injects your `.env` values as `/env.js` at runtime, so no key ever lives in a tracked file.
+
+Sign up with name + email + password, enter the 6-digit OTP, then **New Complaint → photo → note → Submit**. You should see `Complaint CMP-xxxx uploaded to Supabase`.
+
+### 7. Run the AI Worker
+
+**Second terminal — leave it running:**
+
+```bash
+conda activate sam3
+python backend/worker.py
+```
+
+```
+[worker] Loading SAM 3 detector...
+[worker] Ready. Polling every 1s...
+[worker] Locked job 073b7a82-...
+[worker] Completed job 073b7a82-... (garbage=True, piles=6)
+```
+
+The worker: polls for `pending` jobs → locks one → downloads the photo → runs SAM 3 → assigns priority → uploads `overlay.png` + `mask_*.png` → writes results back to the row. Everything also lands on disk at **`backend/outputs/<job_id>/`**.
+
+> **Don't use `--once` for real use** — it processes at most one job and exits. It's a debug flag only.
+
+Refresh the web app → your complaint now shows its AI priority, mask overlay, and colored map dot.
+
+---
+
+## Running on Google Colab (free tier)
+
+No local GPU? Run the whole AI side in a free Colab session:
+
+```python
+# Cell 1 — environment
+!git clone https://github.com/mayursudosu/Garbage-detection-automate-complaint.git
+%cd Garbage-detection-automate-complaint
+!pip install -q torch --index-url https://download.pytorch.org/whl/cu128
+!pip install -q -r backend/requirements.txt
+!pip install -q -e sam3/
+
+# Cell 2 — check the free GPU (T4, ~16 GB — plenty for SAM 3)
+import torch; print(torch.cuda.get_device_name(0))
+
+# Cell 3 — upload your checkpoint + an image
+from google.colab import files
+files.upload()   # upload sam3.pt, then:
+# move sam3.pt into the HuggingFace cache, or set DEFAULT_CHECKPOINT to its path
+
+# Cell 4 — run the pipeline on one image (no Supabase needed)
+!python backend/run_local.py --image images/garbage.jpg --job-id colab_test
+
+# Cell 5 — view results
+from google.colab import files
+files.download("backend/outputs/colab_test/overlay.png")
+```
+
+**Notes for Colab:**
+- Sessions disconnect after ~12 h of inactivity — fine for demos/benchmarks; for 24/7 polling use a local machine or a long-running VPS GPU.
+- To run the **worker** against your real Supabase from Colab, create `backend/.env` with your keys (paste or mount from Drive) and run `!python backend/worker.py` instead of cell 4.
+- Free T4s comfortably fit SAM 3's ~4.2 GB peak VRAM.
+
+---
+
+## Testing the Pipeline Locally (No Supabase)
+
+Run the full AI pipeline on a single image — zero database setup:
+
+```bash
+conda activate sam3
+python backend/run_local.py --image images/garbage.jpg --job-id my_test
+```
+
+Output (printed + saved to `backend/outputs/my_test/`):
+
+```json
+{
+  "garbage_detected": true,
+  "reportable_garbage": true,
+  "pile_count": 6,
+  "detections": [
+    {
+      "pile_index": 1,
+      "label": "garbage pile",
+      "confidence": 0.8516,
+      "area_ratio": 0.3037,
+      "priority": "not_rated",
+      "needs_review": true,
+      "priority_reason": "Pile is cut off by the image edge — ask for a retake..."
+    }
+  ],
+  "overall_priority": "high",
+  "metrics": { "detector_ms": 2172.7, "detector_peak_vram_mb": 4264.0 }
+}
+```
+
+---
+
+## Running the SAM 3 Evaluation (Phase 0)
+
+Prove detection quality before trusting it (full guide in [`COMMANDS.md`](COMMANDS.md)):
+
+```bash
+conda activate sam3
+
+python eval_sam3/run_inference.py --smoke-test              # 1-image GPU smoke test
+python eval_sam3/download_taco.py --limit 200               # TACO litter dataset
+python3 eval_sam3/prepare_dataset.py --taco-limit 150 --seed 42   # 60/20/20 splits
+python eval_sam3/run_inference.py --run-name baseline_v1 --precise-prompts --splits val test
+python3 eval_sam3/evaluate.py --run-name baseline_v1        # Precision/Recall/F1/IoU
+python3 eval_sam3/report.py --run-name baseline_v1          # Visual gallery
+python3 -m http.server 8001 --directory eval_outputs/baseline_v1
+# → http://localhost:8001/gallery.html
+```
+
+**Targets:** precision ≥ 90 %, recall ≥ 75 %. Latest run: **88 % recall, F1 0.94** — precision stays unproven until clean-road negative photos are added.
+
+---
+
+## How the AI Decides Priority
+
+There is **no depth model** (Depth Anything V2 was deliberately dropped). Priority comes only from the SAM 3 masks:
+
+```
+                    ┌───────────────────────────┐
+   single pile      │  AREA BAND                │   ┌──────────────┐
+   area_ratio  ───► │  < 1 %  → low             │   │              │
+                    │  1–5 %  → medium           ├──►│  take the    │──► low / medium / high
+                    │  > 5 %  → high            │   │  HIGHER band │    + needs_review flag
+   scene pile       └───────────────────────────┘   │  of the two   │
+   count        ───► │  COUNT BAND                │   │              │
+                    │  3+ piles  → ≥ medium      │   └──────────────┘
+                    │  6+ piles  → ≥ high        │
+                    └───────────────────────────┘
+```
+
+- **Boundary cases** (right at a threshold) and **low confidence** (< 0.50) are flagged `needs_review`.
+- **Cut off at image edge** → always `not_rated` — ask the user for a retake.
+- **Reportability gate** (`backend/utils/validation.py`): max confidence ≥ 0.40 **and** union area ≥ 0.25 % of frame (or ≥ 2 piles) — no complaints about tiny false detections.
+- **Overlay colors**: confident piles solid red; doubtful piles a plain neutral tint with no priority styling — matched in the frontend by a grey **Needs Review** dot.
+
+Thresholds live in `backend/ai/priority.py` (`LOW_AREA_MAX`, `HIGH_AREA_MIN`, `BULK_PILE_THRESHOLD`) — tune them once you have hard-negative photos.
+
+---
+
+## Security Notes
+
+- **Public key only in the browser.** `SUPABASE_ANON_KEY` goes to the frontend; the `service_role` key exists only in local `.env` files for the worker.
+- **RLS is on.** Users read/update **only their own** complaints; the worker uses the service-role key.
+- **Private photo bucket.** Photos are never listable — the app fetches short-lived signed URLs.
+- **Secrets are gitignored.** `.env`, `backend/.env`, `frontend/env.js` never enter git (see [`git_commit.md`](git_commit.md) for the full exclusion list and leak-check commands).
+- **Browser data is untrusted.** Location limits are re-checked server-side because GPS fields can be spoofed.
+- **Never commit keys.** If one ever lands in history, rotate it in the Supabase dashboard immediately.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Could not find the table 'public.complaints' (PGRST205)` | Schema SQL never ran | Run `backend/supabase_schema.sql` in the Supabase SQL Editor |
+| `permission denied for table complaints (42501)` on **upload** | RLS policies missing | Re-run the schema SQL — it's idempotent and re-creates all policies |
+| `permission denied ... GRANT SELECT ... TO service_role` in **worker** | Table GRANTs missing (service_role bypasses RLS but still needs GRANTs) | Run the full schema SQL (includes the GRANT section) |
+| Worker runs but **nothing processes** | `--once` flag used (exits after one check) | Run `python backend/worker.py` and leave it running |
+| Worker sees no jobs | Frontend insert failed | Check browser console (F12) + `SELECT * FROM complaints ORDER BY created_at DESC` |
+| Job stuck `failed` | Read `processing_error` column | Fix the cause, then `UPDATE complaints SET processing_status='pending' WHERE id='...'` |
+| `torch.cuda.is_available()` is `False` | Wrong torch build | Reinstall with the matching CUDA (or CPU) wheel |
+| OTP email never arrives | SMTP not configured | Set Resend SMTP in Supabase Auth; check spam |
+| Camera/GPS unavailable | Page not HTTPS (remote devices) | Localhost is fine; deploy over HTTPS (e.g. Cloudflare Pages) |
+| Colab session dies mid-run | Free-tier timeout | Re-run cells, or use a local/always-on machine for 24/7 polling |
+
+---
+
+## Project Roadmap
+
+| Phase | Status | Scope |
+|---|---|---|
+| 0. Prove detection | ✅ Done | SAM 3 eval pipeline, TACO benchmark, 88 % recall |
+| 1. Capture & location | ✅ Done | Live camera, GPS at capture, EXIF/manual fallback |
+| 2. Detection, priority & map | ✅ Done | Worker, mask-only priority, red dots, review flags |
+| 3. Complaints | 🔄 Partial | Template draft + assisted filing; ward lookup & duplicates pending |
+| 4. Video | ⬜ Planned | Frame capture ~1/s, location per frame, event grouping |
+| 5. Pilot | ⬜ Planned | One city/ward, blurring, privacy notice, free-limit monitoring |
+
+Open decisions: pilot city, team size/deadline, processing-hours window, filing fully automatic vs assisted.
+
+---
+
+## Documentation
+
+| File | What's inside |
+|---|---|
+| [`COMMANDS.md`](COMMANDS.md) | Every command — frontend, eval, TACO, git, worker |
+| [`markdown.md`](markdown.md) | Chronological change log with plain-English summaries |
+| [`git_commit.md`](git_commit.md) | What's in git, what's excluded (weights/secrets) and why |
+| [`Roadside_Garbage_Detector_Project_Plan.md`](Roadside_Garbage_Detector_Project_Plan.md) | Full design doc: location rules, accuracy gates, risks, timeline |
+| [`backend/supabase_schema.sql`](backend/supabase_schema.sql) | The one SQL script your Supabase project needs |
+
+---
+
+<div align="center">
+
+**CleanStreet** — free tools, any GPU, citizen-powered cleaner streets.
+
+*Built with [Meta SAM 3](https://github.com/facebookresearch/sam3) · [MapLibre](https://maplibre.org) · [OpenFreeMap](https://openfreemap.org) · [Supabase](https://supabase.com)*
+
+</div>
