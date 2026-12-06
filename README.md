@@ -76,7 +76,8 @@ Full step-by-step (checkpoint access, Supabase auth, OTP email): **[Full Setup G
 3. **Detect** — the worker polls every second, locks one job, downloads *all* photos, and runs SAM 3 with 10 prompts (`"garbage pile"`, `"plastic bottle"`, …) on each, merging overlapping masks into distinct piles with union-find.
 4. **Rank** — per-photo priority from masks only: **area band + pile-count band** (no depth model, no invented m³ numbers). Photos are combined by **median band**, pile counts by max — never summed. Borderline or low-confidence results are flagged **Needs Review**.
 5. **Map** — colored dot (red/amber/green, grey = needs review), photo, accuracy circle. Citizens confirm whether cleanup actually happened.
-6. **File** — the app drafts complaint text; a human approves and submits through the official channel.
+6. **Draft** — for reportable garbage the worker looks up the street address (OpenStreetMap) and ward (optional boundary file), then fills a fixed complaint template — no LLM, so nothing is invented.
+7. **Review & file** — the citizen checks the draft next to the photo and AI overlay, edits it, confirms and approves it, then files it themselves (PDF, email, portal or helpline) and records the portal's reference number.
 
 <details>
 <summary><b>Deep-dive: full architecture diagram</b></summary>
@@ -155,16 +156,16 @@ sam3/
 ├── frontend/                          ── WEB APP (no build step) ──
 │   ├── index.html                     ← Single-page app: auth screen, 4 views, modals
 │   ├── styles.css                     ← Theme (forest / sage / sand / cream)
-│   ├── config.js                      ← Reads public Supabase config from window globals
+│   ├── config.js                      ← Public Supabase config + editable filing channels (portals, email, helpline)
 │   ├── auth.js                        ← Sign up (name/email/password + OTP), login, reset, session
-│   ├── app.js                         ← Main controller: views, complaint flow, ack modal, rendering
-│   ├── data.js                        ← localStorage demo data  +  Supabase CRUD (upload/fetch/ack)
+│   ├── app.js                         ← Main controller: views, complaint flow, ack + draft review modals, PDF export
+│   ├── data.js                        ← localStorage demo data  +  Supabase CRUD (upload/fetch/ack/draft)
 │   ├── location.js                    ← GPS watcher (accuracy + freshness checks) + EXIF fallback
 │   ├── map.js                         ← MapLibre map + offline SVG fallback, pin colors
 │   └── env.js                         ← Generated at runtime from .env (gitignored)
 │
 ├── backend/                           ── AI WORKER (runs anywhere Python does) ──
-│   ├── worker.py                      ← Polling loop: lock job → process → upload results
+│   ├── worker.py                      ← Polling loop: lock job → process → draft → upload; re-queues stuck jobs
 │   ├── run_local.py                   ← Run the whole pipeline on one image, no Supabase needed
 │   ├── requirements.txt               ← Python deps (torch, supabase, ...)
 │   ├── .env / .env.example            ← Worker credentials + poll interval
@@ -178,7 +179,9 @@ sam3/
 │   ├── services/
 │   │   ├── job_processor.py           ← Orchestrates: validate → detect → prioritize → result.json
 │   │   ├── supabase_client.py         ← Loads .env, builds the service-role client
-│   │   └── storage.py                 ← Download photos / upload masks & overlays
+│   │   ├── storage.py                 ← Download photos / upload masks & overlays
+│   │   ├── geocoding.py               ← Address lookup (Nominatim) + ward point-in-polygon lookup
+│   │   └── complaint_draft.py         ← Fixed-template complaint draft from result.json
 │   │
 │   ├── utils/
 │   │   ├── image_utils.py             ← EXIF-safe loading, mask PNGs, overlay rendering
@@ -292,6 +295,12 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-secret-key
 
 ```ini
 WORKER_POLL_INTERVAL_SEC=1
+WORKER_STALE_JOB_TIMEOUT_SEC=600     # 'processing' jobs older than this are re-queued (worker crashed)
+WORKER_MAX_JOB_ATTEMPTS=3            # after this many tries a stuck job is marked 'failed'
+SUPABASE_STORAGE_BUCKET=complaint-photo
+NOMINATIM_USER_AGENT=CleanStreet-worker/1.0   # identify your app to OpenStreetMap
+WARD_GEOJSON_PATH=                   # optional ward boundaries file; empty = skip ward lookup
+WARD_NAME_PROPERTY=                  # optional; which GeoJSON property holds the ward name
 ```
 
 > `.env`, `backend/.env`, and `frontend/env.js` are **gitignored** — never commit them. Only `.example` templates are tracked.
@@ -327,6 +336,8 @@ python backend/worker.py
 The worker: polls for `pending` jobs → locks one → downloads *every* photo (`input_0.jpg`, `input_1.jpg`, …) → runs SAM 3 on each → combines the per-photo bands by **median** → uploads `results/<job>/photo_N/{overlay.png, mask_*.png}` → writes the aggregated results back to the row. Per-photo detail lives in `ai_result.photos`; everything also lands on disk at **`backend/outputs/<job_id>/`** (single-photo jobs keep the flat `overlay.png` layout).
 
 > **Don't use `--once` for real use** — it processes at most one job and exits. It's a debug flag only.
+
+If the worker crashes or is killed mid-job, the next run puts that job back in the queue after `WORKER_STALE_JOB_TIMEOUT_SEC` (it checks on startup and every minute). A job that has already been tried `WORKER_MAX_JOB_ATTEMPTS` times is marked `failed` instead, so a photo that keeps crashing the worker can't loop forever.
 
 Refresh the web app → your complaint now shows its AI priority, mask overlay, and colored map dot.
 
@@ -448,6 +459,25 @@ Thresholds live in `backend/ai/priority.py` (`LOW_AREA_MAX`, `HIGH_AREA_MIN`, `B
 
 ---
 
+## Complaint Drafting & Filing
+
+After detection, a reportable complaint gets a draft (`complaint_draft` column, `draft_status = 'draft'`):
+
+```
+result.json ──► address (Nominatim) ──► ward (GeoJSON, optional) ──► fixed template ──► draft
+                                                                                         │
+   citizen: review · edit · confirm ──► approved ──► PDF / email / portal / helpline ──► filed (+ reference no.)
+```
+
+- **Template, not an LLM.** Every line comes from a known field; unknown fields are left out, never guessed.
+- **Review flags.** The draft lists what to check: AI `needs_review`, address lookup failed, location outside known wards, or the GPS accuracy circle crossing a ward boundary.
+- **Status:** `draft → approved → filed`. Approving needs the confirmation tick; editing the text after approval sends it back to `draft`. Filing records the channel used, the channels opened and the portal reference number.
+- **Assisted filing only.** Portals open in a new tab with the text already copied; government portals use captcha/OTP and are not automated. Filing destinations live in `FILING_CHANNELS` in `frontend/config.js` — **check the URLs before a demo**, BBMP/GBA links change often.
+- **Ward lookup** needs a ward-boundary GeoJSON (Polygon/MultiPolygon) set in `WARD_GEOJSON_PATH`. Without it, drafts use the address only.
+- **Privacy:** reverse geocoding sends each complaint's coordinates to OpenStreetMap's public Nominatim server (max 1 request/second).
+
+---
+
 ## Security Notes
 
 - **Public key only in the browser.** `SUPABASE_ANON_KEY` goes to the frontend; the `service_role` key exists only in local `.env` files for the worker.
@@ -468,7 +498,12 @@ Thresholds live in `backend/ai/priority.py` (`LOW_AREA_MAX`, `HIGH_AREA_MIN`, `B
 | `permission denied ... GRANT SELECT ... TO service_role` in **worker** | Table GRANTs missing (service_role bypasses RLS but still needs GRANTs) | Run the full schema SQL (includes the GRANT section) |
 | Worker runs but **nothing processes** | `--once` flag used (exits after one check) | Run `python backend/worker.py` and leave it running |
 | Worker sees no jobs | Frontend insert failed | Check browser console (F12) + `SELECT * FROM complaints ORDER BY created_at DESC` |
-| Job stuck `failed` | Read `processing_error` column | Fix the cause, then `UPDATE complaints SET processing_status='pending' WHERE id='...'` |
+| Job stuck `failed` | Read `processing_error` column | Fix the cause, then `UPDATE complaints SET processing_status='pending', processing_attempts=0 WHERE id='...'` |
+| Job stays `processing` | Worker crashed mid-job | Restart the worker — it re-queues the job after `WORKER_STALE_JOB_TIMEOUT_SEC` (default 10 min) |
+| `column "processing_attempts" / "complaint_draft" does not exist` | Old database schema | Re-run `backend/supabase_schema.sql` (the `alter table ... if not exists` lines add the new columns) |
+| No **Review Draft** button | Garbage not reportable, or worker ran before the draft columns existed | Check `reportable_garbage`; re-queue the job after updating the schema |
+| Draft has no address | Nominatim unreachable or rate-limited | Type the address in the review panel; it's saved to the complaint |
+| Print / Save as PDF does nothing | Pop-ups blocked | Allow pop-ups for the site |
 | `torch.cuda.is_available()` is `False` | Wrong torch build | Reinstall with the matching CUDA (or CPU) wheel |
 | OTP email never arrives | SMTP not configured | Set Resend SMTP in Supabase Auth; check spam |
 | Camera/GPS unavailable | Page not HTTPS (remote devices) | Localhost is fine; deploy over HTTPS (e.g. Cloudflare Pages) |
@@ -483,7 +518,7 @@ Thresholds live in `backend/ai/priority.py` (`LOW_AREA_MAX`, `HIGH_AREA_MIN`, `B
 | 0. Prove detection | ✅ Done | SAM 3 eval pipeline, TACO benchmark, 88 % recall |
 | 1. Capture & location | ✅ Done | Live camera, GPS at capture, EXIF/manual fallback |
 | 2. Detection, priority & map | ✅ Done | Worker, mask-only priority, red dots, review flags |
-| 3. Complaints | 🔄 Partial | Template draft + assisted filing; ward lookup & duplicates pending |
+| 3. Complaints | 🔄 Mostly done | Address + ward lookup, template draft, review/approve, PDF + assisted filing; duplicates and real ward boundaries pending |
 | 4. Video | ⬜ Planned | Frame capture ~1/s, location per frame, event grouping |
 | 5. Pilot | ⬜ Planned | One city/ward, blurring, privacy notice, free-limit monitoring |
 
