@@ -23,6 +23,8 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from ai.detector import GarbageDetector  # noqa: E402
+from services.complaint_draft import build_complaint_draft  # noqa: E402
+from services.geocoding import WardLookup, load_ward_lookup_from_env, reverse_geocode  # noqa: E402
 from services.job_processor import JobProcessor  # noqa: E402
 from services.storage import StorageService  # noqa: E402
 from services.supabase_client import create_supabase_client, load_worker_config  # noqa: E402
@@ -95,7 +97,44 @@ def lock_job(client: Any, job_id: str, attempts: int) -> bool:
     return len(rows) > 0
 
 
-def process_one_job(client: Any, processor: JobProcessor, storage: StorageService) -> bool:
+def enrich_and_draft(
+    job: dict[str, Any], result: dict[str, Any], ward_lookup: WardLookup | None
+) -> dict[str, Any]:
+    """Look up address/ward and build the complaint draft. Never raises."""
+    updates: dict[str, Any] = {}
+    loc = result.get("location") or {}
+    lat, lon = loc.get("lat"), loc.get("lon")
+    if lat is None or lon is None:
+        lat, lon = job.get("lat"), job.get("lon")
+    if lat is None or lon is None:
+        return updates
+
+    try:
+        address = reverse_geocode(float(lat), float(lon))
+        ward_info = (
+            ward_lookup.lookup(float(lat), float(lon), loc.get("accuracy_m") or job.get("accuracy_m"))
+            if ward_lookup
+            else None
+        )
+        if address and address.get("display_name"):
+            updates["address"] = address["display_name"]
+        if ward_info and ward_info.get("ward"):
+            w = ward_info["ward"]
+            updates["ward"] = f"Ward {w['number']} - {w['name']}" if w.get("number") is not None else w["name"]
+        result["enrichment"] = {"address": address, "ward": ward_info}
+
+        draft = build_complaint_draft(result, job, address=address, ward_info=ward_info)
+        if draft:
+            updates["complaint_draft"] = draft
+            updates["draft_status"] = "draft"
+    except Exception as exc:  # enrichment must never fail the AI job
+        print(f"[worker] Draft/enrichment failed for job {job.get('id')}: {exc}")
+    return updates
+
+
+def process_one_job(
+    client: Any, processor: JobProcessor, storage: StorageService, ward_lookup: WardLookup | None = None
+) -> bool:
     job = fetch_next_pending_job(client)
     if not job:
         return False
@@ -146,8 +185,11 @@ def process_one_job(client: Any, processor: JobProcessor, storage: StorageServic
             storage.upload_artifact(local_mask, remote_mask, content_type="image/png")
             det["mask_remote_path"] = remote_mask
 
+        draft_updates = enrich_and_draft(job, result, ward_lookup)
+
         client.table("complaints").update(
             {
+                **draft_updates,
                 "processing_status": "completed",
                 "garbage_detected": result["garbage_detected"],
                 "reportable_garbage": result["reportable_garbage"],
@@ -190,6 +232,7 @@ def main() -> None:
     print("[worker] Loading SAM 3 detector...")
     detector = GarbageDetector(use_cpu=args.cpu)
     processor = JobProcessor(detector=detector, storage=storage, outputs_dir=BACKEND_DIR / "outputs")
+    ward_lookup = load_ward_lookup_from_env()
     print(f"[worker] Ready. Polling every {cfg.poll_interval_sec}s...")
 
     last_reclaim = 0.0
@@ -198,7 +241,7 @@ def main() -> None:
         if time.monotonic() - last_reclaim >= 60:
             reclaim_stale_jobs(client, cfg.stale_job_timeout_sec, cfg.max_job_attempts)
             last_reclaim = time.monotonic()
-        did_work = process_one_job(client, processor, storage)
+        did_work = process_one_job(client, processor, storage, ward_lookup)
         if args.once:
             break
         if not did_work:
