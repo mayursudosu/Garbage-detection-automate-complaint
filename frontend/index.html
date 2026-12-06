@@ -361,6 +361,64 @@
     </div>
   </div>
 
+  <!-- Complaint Draft Review Modal -->
+  <div class="modal-overlay" id="draft-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="draft-modal-title">
+      <div class="modal-header">
+        <h3 id="draft-modal-title">Review Complaint Draft</h3>
+        <button class="icon-close" data-close-modal="draft-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="draft-status-row">
+          <span id="draft-status-badge" class="badge"></span>
+          <span id="draft-meta" class="muted"></span>
+        </div>
+        <div id="draft-review-reasons" class="draft-review-box" hidden></div>
+        <div class="draft-photos">
+          <figure>
+            <img id="draft-photo" alt="Complaint photo" />
+            <figcaption class="muted">Your photo</figcaption>
+          </figure>
+          <figure>
+            <img id="draft-overlay" alt="AI detection overlay" />
+            <figcaption class="muted">AI detection</figcaption>
+          </figure>
+        </div>
+        <div>
+          <label class="field-label" for="draft-address">Address</label>
+          <input id="draft-address" type="text" placeholder="Street, area, city" />
+        </div>
+        <div>
+          <label class="field-label" for="draft-ward">Ward</label>
+          <input id="draft-ward" type="text" placeholder="e.g. Ward 112 - Indiranagar" />
+        </div>
+        <div>
+          <label class="field-label" for="draft-subject">Subject</label>
+          <input id="draft-subject" type="text" />
+        </div>
+        <div>
+          <label class="field-label" for="draft-body">Complaint text</label>
+          <textarea id="draft-body" rows="14"></textarea>
+        </div>
+        <label class="draft-confirm">
+          <input id="draft-confirm" type="checkbox" />
+          <span>I confirm there is garbage at this location and the details above are correct.</span>
+        </label>
+        <div id="draft-filing" hidden>
+          <label class="field-label" for="draft-filed-ref">Portal reference number (after you file it)</label>
+          <input id="draft-filed-ref" type="text" placeholder="e.g. BBMP Sahaaya complaint ID" />
+        </div>
+      </div>
+      <div class="modal-footer draft-footer">
+        <button class="btn btn-ghost" id="draft-copy-btn" type="button">Copy Text</button>
+        <span class="draft-footer-spacer"></span>
+        <button class="btn btn-outline" id="draft-save-btn" type="button">Save Changes</button>
+        <button class="btn btn-primary" id="draft-approve-btn" type="button">Approve Draft</button>
+        <button class="btn btn-primary" id="draft-filed-btn" type="button" hidden>Mark as Filed</button>
+      </div>
+    </div>
+  </div>
+
   <!-- New Complaint Modal (Photo + Short Note only; automatic 3-tier location detection) -->
   <div class="modal-overlay" id="new-complaint-modal" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="new-modal-title">

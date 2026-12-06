@@ -206,6 +206,8 @@ function mapRowToComplaint(row, urlMap = {}) {
     updatedAt: formatIsoToDisplay(row.updated_at),
     authorityNote: row.authority_note || "",
     acknowledgment: row.acknowledgment || null,
+    draft: row.complaint_draft || null,
+    draftStatus: row.draft_status || "none",
   };
 }
 
@@ -307,4 +309,23 @@ export async function updateRemoteComplaintAck(dbId, { status, authorityNote, ac
     .eq("id", dbId);
 
   if (error) throw error;
+}
+
+export async function updateRemoteComplaintDraft(dbId, { draft, draftStatus, address, ward }) {
+  const sb = getSupabaseClient();
+  if (!sb || !dbId) return;
+
+  const update = { complaint_draft: draft, draft_status: draftStatus };
+  if (address) update.address = address;
+  if (ward) update.ward = ward;
+
+  const { error } = await sb.from("complaints").update(update).eq("id", dbId);
+  if (error) throw error;
+}
+
+export async function getSignedStorageUrl(path, expiresSec = 3600) {
+  const sb = getSupabaseClient();
+  if (!sb || !path) return null;
+  const { data, error } = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(path, expiresSec);
+  return error ? null : data?.signedUrl || null;
 }

@@ -7,6 +7,8 @@ import {
   ONGOING_STATUSES,
   statusLabel,
   updateRemoteComplaintAck,
+  updateRemoteComplaintDraft,
+  getSignedStorageUrl,
 } from "./data.js";
 import { ComplaintMapView, LocationPickerMap } from "./map.js";
 import {
@@ -57,6 +59,7 @@ const state = {
   historyStatusFilter: "all",
   historySearch: "",
   ackTargetId: null,
+  draftTargetId: null,
 };
 
 state.selectedId = state.complaints[0]?.id ?? null;
@@ -194,6 +197,205 @@ function complaintPhotoUrls(c) {
   if (Array.isArray(c.photoDataUrls) && c.photoDataUrls.length) return c.photoDataUrls;
   return c.photoDataUrl ? [c.photoDataUrl] : [];
 }
+// ---------- Complaint draft review ----------
+
+const DRAFT_STATUS_LABEL = {
+  draft: "Draft · needs your review",
+  approved: "Approved · ready to file",
+  filed: "Filed",
+};
+
+function draftWardDefault(c) {
+  if (c.draft?.edited?.ward) return c.draft.edited.ward;
+  if (c.ward && c.ward !== "Pending Ward Lookup") return c.ward;
+  return "";
+}
+
+// Replace "Label: ..." in the complaint text, or insert it before the GPS/Priority line.
+function setBodyLine(body, label, value) {
+  const lines = body.split("\n");
+  const idx = lines.findIndex((l) => l.startsWith(`${label}: `));
+  if (!value) {
+    if (idx >= 0) lines.splice(idx, 1);
+    return lines.join("\n");
+  }
+  const line = `${label}: ${value}`;
+  if (idx >= 0) {
+    lines[idx] = line;
+  } else {
+    let at = lines.findIndex((l) => l.startsWith("GPS: "));
+    if (at < 0) at = lines.findIndex((l) => l.startsWith("Priority: "));
+    if (at < 0) at = lines.length;
+    lines.splice(at, 0, line);
+  }
+  return lines.join("\n");
+}
+
+async function openDraftModal(id) {
+  const c = state.complaints.find((x) => x.id === id);
+  if (!c?.draft) return;
+  state.draftTargetId = id;
+  const d = c.draft;
+  const status = c.draftStatus === "none" ? "draft" : c.draftStatus;
+  const locked = status === "filed";
+
+  $("#draft-modal-title").textContent = `Review Complaint Draft · ${c.id}`;
+  const badge = $("#draft-status-badge");
+  badge.className = `badge badge-draft-${status}`;
+  badge.textContent = DRAFT_STATUS_LABEL[status] || status;
+  $("#draft-meta").textContent =
+    status === "filed" && d.filing?.reference
+      ? `Portal ref: ${d.filing.reference}`
+      : `Priority: ${c.priority}`;
+
+  const reasons = $("#draft-review-reasons");
+  reasons.replaceChildren();
+  if (d.review_reasons?.length && status === "draft") {
+    const title = document.createElement("strong");
+    title.textContent = "Please check before approving:";
+    const ul = document.createElement("ul");
+    d.review_reasons.forEach((r) => {
+      const li = document.createElement("li");
+      li.textContent = r;
+      ul.appendChild(li);
+    });
+    reasons.append(title, ul);
+    reasons.hidden = false;
+  } else {
+    reasons.hidden = true;
+  }
+
+  const photo = $("#draft-photo");
+  photo.hidden = !c.photoDataUrl;
+  if (c.photoDataUrl) photo.src = c.photoDataUrl;
+  const overlay = $("#draft-overlay");
+  overlay.hidden = true;
+  overlay.removeAttribute("src");
+  if (d.fields?.overlay_path) {
+    getSignedStorageUrl(d.fields.overlay_path).then((url) => {
+      if (url && state.draftTargetId === id) {
+        overlay.src = url;
+        overlay.hidden = false;
+      }
+    });
+  }
+
+  $("#draft-address").value = d.edited?.address ?? d.fields?.address ?? (c.address || "");
+  $("#draft-ward").value = draftWardDefault(c);
+  $("#draft-subject").value = d.subject || "";
+  $("#draft-body").value = d.body || "";
+  $("#draft-confirm").checked = status !== "draft";
+  $("#draft-filed-ref").value = d.filing?.reference || "";
+
+  ["#draft-address", "#draft-ward", "#draft-subject", "#draft-body", "#draft-confirm", "#draft-filed-ref"].forEach(
+    (sel) => ($(sel).disabled = locked)
+  );
+  $("#draft-filing").hidden = status === "draft";
+  $("#draft-save-btn").hidden = locked;
+  $("#draft-approve-btn").hidden = status !== "draft";
+  $("#draft-filed-btn").hidden = status !== "approved";
+
+  $("#draft-modal").hidden = false;
+}
+
+function syncDraftBodyFromFields() {
+  let body = $("#draft-body").value;
+  body = setBodyLine(body, "Address", $("#draft-address").value.trim());
+  body = setBodyLine(body, "Ward", $("#draft-ward").value.trim());
+  $("#draft-body").value = body;
+}
+
+async function saveDraft(action) {
+  const c = state.complaints.find((x) => x.id === state.draftTargetId);
+  if (!c?.draft) return;
+
+  const current = c.draftStatus === "none" ? "draft" : c.draftStatus;
+  const address = $("#draft-address").value.trim();
+  const ward = $("#draft-ward").value.trim();
+  const subject = $("#draft-subject").value.trim();
+  const body = $("#draft-body").value.trim();
+  const nowIso = new Date().toISOString();
+
+  if (!subject || !body) {
+    showToast("Subject and complaint text cannot be empty.");
+    return;
+  }
+
+  let nextStatus = current;
+  const draft = { ...c.draft, subject, body, edited: { address, ward, at: nowIso } };
+
+  if (action === "approve") {
+    if (!$("#draft-confirm").checked) {
+      showToast("Tick the confirmation box to approve the draft.");
+      return;
+    }
+    nextStatus = "approved";
+    draft.approval = { confirmed: true, at: nowIso };
+  } else if (action === "filed") {
+    const ref = $("#draft-filed-ref").value.trim();
+    if (!ref) {
+      showToast("Enter the portal reference number first.");
+      return;
+    }
+    nextStatus = "filed";
+    draft.filing = { reference: ref, at: nowIso };
+  } else if (current === "approved") {
+    const changed = subject !== c.draft.subject || body !== c.draft.body;
+    if (changed) {
+      nextStatus = "draft";
+      delete draft.approval;
+    }
+  }
+
+  const wardChanged = ward && ward !== draftWardDefault(c);
+  const addressChanged = address && address !== c.address;
+
+  if (authState.session?.user && c.dbId) {
+    try {
+      await updateRemoteComplaintDraft(c.dbId, {
+        draft,
+        draftStatus: nextStatus,
+        address: addressChanged ? address : null,
+        ward: wardChanged ? ward : null,
+      });
+    } catch (err) {
+      showToast(`Failed to save draft: ${err.message || err}`);
+      return;
+    }
+  }
+
+  c.draft = draft;
+  c.draftStatus = nextStatus;
+  if (addressChanged) c.address = address;
+  if (wardChanged) c.ward = ward;
+  if (!authState.session?.user) saveComplaints(state.complaints);
+
+  const msg = {
+    approve: `${c.id} approved. File it on the portal, then add the reference number.`,
+    filed: `${c.id} marked as filed.`,
+  }[action] ||
+    (current === "approved" && nextStatus === "draft"
+      ? "Text changed, so the draft needs approving again."
+      : "Draft saved.");
+  showToast(msg);
+
+  $("#draft-modal").hidden = true;
+  state.draftTargetId = null;
+  renderAll();
+}
+
+async function copyDraftText() {
+  const text = `Subject: ${$("#draft-subject").value.trim()}\n\n${$("#draft-body").value.trim()}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Complaint text copied.");
+  } catch {
+    const ta = $("#draft-body");
+    ta.focus();
+    ta.select();
+    showToast("Copy blocked by the browser. Text selected; press Ctrl+C.");
+  }
+}
 
 function createComplaintCard(c, compact = false) {
   const isSelected = c.id === state.selectedId;
@@ -214,6 +416,7 @@ function createComplaintCard(c, compact = false) {
       <div class="badge-group">
         <span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : `${c.priority} priority`}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
+        ${c.draft && c.draftStatus !== "none" ? `<span class="badge badge-draft-${c.draftStatus}">${c.draftStatus === "draft" ? "Draft ready" : c.draftStatus}</span>` : ""}
       </div>
     </div>
     ${
@@ -249,8 +452,11 @@ function createComplaintCard(c, compact = false) {
       <button class="btn btn-outline btn-sm" data-focus="${c.id}" type="button">
         Show on Map
       </button>
+      ${c.draft ? `<button class="btn btn-primary btn-sm" data-draft="${c.id}" type="button">${c.draftStatus === "draft" ? "Review Draft" : "View Draft"}</button>` : ""}
     </div>
   `;
+
+  card.querySelector(`[data-draft="${c.id}"]`)?.addEventListener("click", () => openDraftModal(c.id));
 
   card.querySelector(`[data-ack="${c.id}"]`).addEventListener("click", () => openAckModal(c.id));
   card.querySelector(`[data-focus="${c.id}"]`).addEventListener("click", () => {
@@ -502,6 +708,7 @@ function setupEvents() {
     btn.addEventListener("click", () => {
       const id = btn.dataset.closeModal;
       $(`#${id}`).hidden = true;
+      if (id === "draft-modal") state.draftTargetId = null;
       if (id === "new-complaint-modal") {
         cleanupNewComplaintSession();
       }
@@ -510,6 +717,14 @@ function setupEvents() {
 
   // Ack submit
   $("#ack-submit-btn").addEventListener("click", submitAck);
+
+  // Complaint draft review
+  $("#draft-address").addEventListener("change", syncDraftBodyFromFields);
+  $("#draft-ward").addEventListener("change", syncDraftBodyFromFields);
+  $("#draft-save-btn").addEventListener("click", () => saveDraft("save"));
+  $("#draft-approve-btn").addEventListener("click", () => saveDraft("approve"));
+  $("#draft-filed-btn").addEventListener("click", () => saveDraft("filed"));
+  $("#draft-copy-btn").addEventListener("click", copyDraftText);
 
   // New complaint modal (Photo + Note only, with 3-tier location detection)
   $("#open-new-complaint-btn").addEventListener("click", openNewComplaintModal);
