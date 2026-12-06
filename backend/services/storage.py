@@ -13,7 +13,7 @@ class StorageService:
         self,
         outputs_dir: Path,
         supabase_client: Any = None,
-        bucket: str = "complaint-photos",
+        bucket: str = "complaint-photo",
     ) -> None:
         self.outputs_dir = outputs_dir
         self.outputs_dir.mkdir(parents=True, exist_ok=True)

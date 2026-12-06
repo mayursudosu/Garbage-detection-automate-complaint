@@ -50,7 +50,7 @@ def load_worker_config() -> SupabaseWorkerConfig:
     return SupabaseWorkerConfig(
         url=os.environ.get("SUPABASE_URL", "").strip(),
         service_role_key=os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
-        storage_bucket=os.environ.get("SUPABASE_STORAGE_BUCKET", "complaint-photos").strip(),
+        storage_bucket=os.environ.get("SUPABASE_STORAGE_BUCKET", "complaint-photo").strip(),
         poll_interval_sec=int(os.environ.get("WORKER_POLL_INTERVAL_SEC", "5")),
         stale_job_timeout_sec=int(os.environ.get("WORKER_STALE_JOB_TIMEOUT_SEC", "600")),
         max_job_attempts=int(os.environ.get("WORKER_MAX_JOB_ATTEMPTS", "3")),
