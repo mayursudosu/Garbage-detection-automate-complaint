@@ -27,6 +27,7 @@ create table if not exists public.complaints (
   manual_pin jsonb,
   processing_status text not null default 'pending' check (processing_status in ('pending', 'processing', 'completed', 'failed')),
   processing_started_at timestamptz,
+  processing_attempts integer not null default 0,
   processing_error text,
   garbage_detected boolean,
   reportable_garbage boolean,
@@ -40,13 +41,18 @@ create table if not exists public.complaints (
 create index if not exists idx_complaints_user_created on public.complaints (user_id, created_at desc);
 create index if not exists idx_complaints_processing_status on public.complaints (processing_status, created_at asc);
 
--- Idempotent migration: multi-photo support (safe to re-run on an existing DB)
+-- Idempotent migrations (safe to re-run on an existing DB)
+
+-- Multi-photo support: every photo path attached to the complaint
 alter table public.complaints add column if not exists photo_paths jsonb not null default '[]'::jsonb;
 
 update public.complaints
 set photo_paths = jsonb_build_array(photo_path)
 where photo_path is not null
   and (photo_paths is null or photo_paths = '[]'::jsonb);
+
+-- Stale-job recovery: attempt counter for jobs that crash the worker
+alter table public.complaints add column if not exists processing_attempts integer not null default 0;
 
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()
