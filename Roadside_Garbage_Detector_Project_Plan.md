@@ -135,7 +135,9 @@ Fine-tuning memory report: [SAM 3 GitHub discussion](https://github.com/facebook
 
 ## Volume and priority
 
-Larger piles get higher priority, but SAM 3 masks alone give only the area in the picture. A small pile close up can look bigger than a large pile far away. Add a depth model to estimate size. [Depth Anything V2 Small is under Apache-2.0, while its larger models are non-commercial](https://github.com/DepthAnything/Depth-Anything-V2). Start with its [outdoor metric version](https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-VKITTI-Small), which estimates distance in metres, and test it on your streets.
+> **Decision (2026-12-05):** Depth Anything V2 was dropped from v1. Priority is estimated from SAM 3 masks alone — per-pile area ratio and total pile count (see `backend/ai/priority.py`). True m³ volume is out of scope until a depth model is reintroduced.
+
+Larger piles get higher priority, but SAM 3 masks alone give only the area in the picture. A small pile close up can look bigger than a large pile far away. ~~Add a depth model to estimate size. [Depth Anything V2 Small is under Apache-2.0, while its larger models are non-commercial](https://github.com/DepthAnything/Depth-Anything-V2). Start with its [outdoor metric version](https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-VKITTI-Small), which estimates distance in metres, and test it on your streets.~~ *(Removed — mask-only priority in v1.)*
 
 1.  Merge the SAM 3 masks from all prompts, so the same garbage isn't counted twice.
 
@@ -214,7 +216,7 @@ The RTX 5050 is a reasonable choice, but confirm the memory fit before building 
 
 - Load SAM 3 once. Reuse each image's features for all text prompts.
 
-- Run Depth Anything V2 Small only when garbage is found. If both models don't fit together, move SAM 3 out of GPU memory first, or run depth on the CPU.
+- ~~Run Depth Anything V2 Small only when garbage is found. If both models don't fit together, move SAM 3 out of GPU memory first, or run depth on the CPU.~~ *(Depth model removed from v1 — SAM 3 only.)*
 
 - Install a PyTorch build for CUDA 12.8, as the [SAM 3 setup steps](https://github.com/facebookresearch/sam3) do. Close other GPU-heavy programs.
 

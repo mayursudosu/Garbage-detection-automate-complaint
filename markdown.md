@@ -6,6 +6,9 @@ A simple tracker for what is in this project and every change we make.
 
 ## Project Setup
 
+- **`backend/`** — Modular Python AI processing backend (`run_local.py`, `worker.py`, `requirements.txt`, `.env.example`, `ai/`, `services/`, `utils/`). Runs SAM 3 multi-prompt detection, merges overlapping masks into distinct piles, validates location & reportability, and outputs structured JSON + masks/overlays. Priority is mask-only (area ratio + pile count) — Depth Anything V2 was dropped.
+- **`COMMANDS.md`** — Copy-paste command reference covering frontend dev server, Phase 0 SAM 3 evaluation, TACO downloads, Git workflow, and upcoming backend steps.
+- **`eval_sam3/`** — Phase 0 SAM 3 evaluation pipeline (`config.py`, `download_taco.py`, `prepare_dataset.py`, `run_inference.py`, `evaluate.py`, `report.py`) supporting local photos + TACO COCO auto-import, leakage-free 60/20/20 splits, multi-prompt GPU benchmarking, Precision/Recall/F1/IoU metrics, and an HTML visual review gallery.
 - **`serve_frontend.py`** — Local dev server that serves `frontend/` and dynamically exposes `.env` values (`SUPABASE_URL`, `SUPABASE_ANON_KEY`) at `/env.js`.
 - **`.env` / `.env.example`** — Holds Supabase URL and public key locally (`.env` is gitignored; `.env.example` is the committed template).
 - **`frontend/`** — Multi-page citizen complaint dashboard (`index.html`, `styles.css`, `app.js`, `data.js`, `map.js`, `location.js`, `auth.js`, `config.js`) styled with `#15370D`, `#728E6D`, `#E5CD82`, and `#FFF2B4`.
@@ -31,6 +34,78 @@ A simple tracker for what is in this project and every change we make.
 ---
 
 ## Change Log
+
+### 2026-12-06 — Doubtful-detection colors (backend overlay + frontend) & near-instant worker polling
+- **Changes**:
+  - **Backend overlay colors** (`backend/utils/image_utils.py`): `save_mask_overlay()` now takes per-pile `confidences`. Confident piles (confidence ≥ 0.50) get a solid red "garbage" color; doubtful piles get a plain random neutral color (grey/teal/sand) — still marked as garbage but with no priority/danger styling. Added `CONFIDENT_COLOR`, `DOUBTFUL_COLORS`, `DOUBTFUL_CONFIDENCE` constants.
+  - **Frontend match** (`frontend/map.js`, `styles.css`, `index.html`, `app.js`): `not_rated` complaints now render as a plain neutral dot (`#9AA39B`, uniform small radius — no size/intensity signal), badge text shows **"Needs Review"** instead of literal `not_rated priority`, and the map legend gained a grey "Needs Review" entry. Confident priorities keep their red/amber/green styling.
+  - **Worker latency:** created `backend/.env` with `WORKER_POLL_INTERVAL_SEC=1` (gitignored; root `.env` still supplies Supabase URL/key via fallback load) so a submitted complaint is picked up within ~1s instead of 5s. Documented that `worker.py` (no `--once`) must be left running for continuous processing.
+  - Verified: `py_compile` on touched Python files, `node --check` on `map.js`/`app.js`, fresh `run_local.py` run producing `backend/outputs/local_test_v3/` (`result.json`, `overlay.png`, `mask_1..6.png`).
+- **Simple summary**: When the AI isn't very sure a pile is garbage, it's now shown as a plain grey "Needs Review" dot/badge with no scary red priority styling — confident detections keep the strong colors, both on the saved overlay image and on the web map. We also sped up the background worker so it notices your new complaint within a second instead of waiting 5 seconds, as long as the worker terminal is left running.
+
+### 2026-12-05 — Dropped Depth Anything V2; mask-only SAM 3 priority (area + pile count)
+- **Changes**:
+  - **Deleted** `backend/ai/depth_estimator.py` entirely.
+  - **Rewrote** `backend/ai/volume_estimator.py`: no depth input used; returns per-pile `area_ratio`, `area_px`, and `cutoff_at_edge` from the SAM 3 mask only (`depth_m` param kept as ignored no-op for call-site compatibility).
+  - **Rewrote** `backend/ai/priority.py`: priority = combination of single-pile **area band** (low &lt;1%, medium 1–5%, high &gt;5% of frame) and **pile-count band** (3+ piles → at least medium, 6+ → at least high); takes whichever band is higher. Adds boundary + low-confidence review flags and a `signals` dict (`area_ratio`, `area_band`, `pile_count`, `count_band`) for the UI. Removed all `ground_fit_ok` / m³ logic.
+  - **Rewrote** `backend/services/job_processor.py`: removed `DepthEstimator` import/instantiation and all depth hooks; now passes `area_ratio` + `pile_count` into `assign_priority`; added top-level `pile_count` and per-detection `area_px`/`area_ratio`/`priority_reason`/`priority_signals` into `result.json` / `ai_result`.
+  - **Docs:** updated `COMMANDS.md` next-steps (removed Phase 2 depth integration, added priority-threshold tuning), `markdown.md` project-setup blurb, and noted the pivot here. Project plan doc left as historical reference.
+  - Verified: no remaining `DepthEstimator`/`depth_estimator` imports in backend Python; `node`/`py_compile` checks + local `run_local.py` pipeline re-run.
+- **Simple summary**: We removed the Depth Anything depth model from the project completely. SAM 3 still finds and masks garbage piles exactly as before, but now we decide High/Medium/Low priority just from those masks — how much of the photo one pile covers and how many separate piles there are (a street full of scattered litter ranks higher than one small pile). The worker, JSON output, and docs are updated; no fake cubic-metre numbers are shown anymore.
+
+### 2026-12-05 — Fixed Supabase RLS & GRANT permissions (frontend upload + backend worker both working)
+- **Changes**:
+  - Diagnosed two runtime errors end-to-end: (1) frontend upload failed with `permission denied for table complaints` (RLS insert policy missing/not matching), and (2) backend `worker.py --once` failed first with `PGRST205 Could not find the table` (schema never executed) and then with `42501 permission denied` + `GRANT ... TO service_role` hint (table-level grants missing — `service_role` bypasses RLS but still needs Postgres GRANTs).
+  - Ran a single idempotent SQL block in Supabase SQL Editor that creates `public.complaints` (if missing), re-creates all three per-user RLS policies (`select`/`insert`/`update` with `auth.uid() = user_id`), grants `SELECT/INSERT/UPDATE/DELETE` on the table to `service_role` and `authenticated`, grants `USAGE` on schema `public`, ensures the private `complaint-photo` bucket + storage policies exist, and grants full `storage.objects`/`storage.buckets` access to `service_role` and `authenticated`.
+  - Confirmed `backend/.env` is missing — the worker correctly falls back to root `.env` for `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`; noted creating `backend/.env` as a future hardening step so the service-role key isn't mixed with the public anon key file.
+  - Verified both paths work: signed-in frontend upload inserts a `pending` row + photo into Storage, and `python backend/worker.py --once` polls, locks, and processes the job without permission errors.
+- **Simple summary**: The web app couldn't save complaints and the GPU worker couldn't read them because the Supabase table was either missing or locked down without the right database permissions. We ran one all-in-one SQL script that creates the table, sets up per-user security rules, and gives both the browser (logged-in user) and the local Python worker (service key) exactly the access they need — now uploads and AI processing both work end-to-end.
+
+### 2026-12-05 — Connected Supabase DB & Storage (`complaints` + `complaint-photo`)
+- **Changes**:
+  - Created `backend/supabase_schema.sql` defining `public.complaints` (with location, photo path, AI queue/result columns, `updated_at` trigger, and per-user RLS policies) and the private `complaint-photo` Storage bucket with authenticated upload/read policies.
+  - Installed `supabase==2.34.1` in the `sam3` conda environment and verified `create_supabase_client()` connects using `.env`.
+  - Updated `frontend/data.js`, `frontend/app.js`, and `frontend/styles.css` so signed-in users upload complaint photos to Supabase Storage, insert `pending` jobs into `public.complaints`, load their real complaints with signed photo URLs, and save cleanup acknowledgments directly to Postgres (while keeping `localStorage` for Preview Mode).
+- **Simple summary**: We set up the database schema and private photo storage bucket plan, installed the Supabase Python client for your GPU worker, and wired the web dashboard so logged-in users' photos and complaints save straight to Supabase instead of just browser storage.
+
+### 2026-12-04 — Built modular Python AI `backend/` (Phase 1) & verified local SAM 3 run
+- **Changes**:
+  - Created `backend/ai/` (`detector.py`, `depth_estimator.py`, `volume_estimator.py`, `priority.py`), `backend/services/` (`supabase_client.py`, `storage.py`, `job_processor.py`), `backend/utils/` (`image_utils.py`, `validation.py`), `backend/run_local.py`, `backend/worker.py`, `backend/requirements.txt`, and `backend/.env.example`.
+  - Implemented union-find mask merging in `GarbageDetector` (no `scipy` dependency needed) so overlapping prompt detections merge into distinct piles.
+  - Left `depth_estimator.py` and `volume_estimator.py` cleanly stubbed for Phase 2 Depth Anything V2 integration.
+  - Verified syntax (`py_compile`) across all 11 backend Python files and ran `backend/run_local.py --image images/garbage.jpg --job-id local_test` on the RTX 5050 Laptop GPU: merged 158 raw detections into 6 piles (`4264 MB` peak VRAM, `2292.6 ms`), saved `mask_1.png`–`mask_6.png`, `overlay.png`, and `result.json` in `backend/outputs/local_test/`.
+  - Updated `COMMANDS.md` with `backend/run_local.py` and `backend/worker.py` commands.
+- **Simple summary**: We built the modular `backend/` Python package with separate files for SAM 3 detection, location/reporting validation, Supabase job polling, and clean placeholder hooks for Depth Anything V2. Testing it locally on your RTX 5050 produced structured JSON, merged 158 raw mask hits into 6 distinct garbage piles, and saved the masks and overlay cleanly.
+
+### 2026-12-03 — Tested precise concrete prompts (`taco_50_v2`): Recall 54% → 88%, IoU 0.32 → 0.51
+- **Changes**:
+  - Added `PRECISE_PROMPTS` (10 concrete prompts) to `eval_sam3/config.py` and `--precise-prompts` + `--conf-threshold` (default `0.35`) to `eval_sam3/run_inference.py`.
+  - Ran `taco_50_v2` on the same 50 TACO images on RTX 5050 Laptop GPU (`1166 ms/img`, `6.57 GiB` peak VRAM).
+  - Results jumped from `54.0%` → **`88.0%` Recall** (`TP=44, FN=6`) and `0.3192` → **`0.5073` Mean Mask IoU**. Strongest new prompts were `"plastic wrapper"` (30% recall) and `"plastic bottle"` (28% recall), while lowering `confidence_threshold` to `0.35` boosted `"litter"` (42% → 56%) and `"plastic waste"` (34% → 42%).
+  - Generated `eval_outputs/taco_50_v2/gallery.html`.
+- **Simple summary**: Adding precise everyday litter prompts (like `"plastic bottle"`, `"plastic wrapper"`, `"aluminum can"`) and lowering SAM 3's internal threshold from 0.50 to 0.35 boosted Recall from 54% to 88% and Mask IoU from 0.32 to 0.51 on the exact same 50 TACO images. Next, we need clean-road and hard-negative photos to make sure Precision stays >= 90%.
+
+### 2026-12-03 — Ran 50-image TACO SAM 3 benchmark (`taco_50`)
+- **Changes**: Ran `eval_sam3/run_inference.py --run-name taco_50 --limit 50`, `evaluate.py`, and `report.py` on the RTX 5050 Laptop GPU (`sam3` conda env) across all 4 prompts. Results: **671.0 ms/image** avg latency, **6.13 GiB (6280 MB)** peak VRAM (zero OOMs), **54.0% recall** (`TP=27, FN=23`), **0.3192 Mean Mask IoU** against TACO COCO polygons (per-prompt recall: `"litter"` 42%, `"plastic waste"` 34%, `"trash bag"` 16%, `"garbage pile"` 4%). Precision was 100% only because TACO contains no clean-road negative images. Saved visual gallery to `eval_outputs/taco_50/gallery.html`.
+- **Simple summary**: We tested SAM 3 on the first 50 TACO images on your RTX 5050. Speed and memory look great (0.67s per image, 6.13 GB peak VRAM out of 8 GB). Recall was 54% with 0.32 Mask IoU because TACO is full of tiny single litter items rather than big roadside piles—so the next key step is adding your real local roadside photos (both garbage piles and clean/hard-negative roads) to measure true Precision and Recall.
+
+### 2026-12-03 — Passed SAM 3 RTX 5050 GPU smoke test (`smoke_test`)
+- **Changes**: Ran `eval_sam3/run_inference.py --smoke-test --run-name smoke_test` in the `sam3` conda environment on **NVIDIA GeForce RTX 5050 Laptop GPU** across all 4 prompts (`"garbage pile"`, `"litter"`, `"trash bag"`, `"plastic waste"`). Recorded **4.16 GiB (4264 MB) peak VRAM** (well within 8 GB) and **1,983 ms** latency (cold first pass) with `max_score = 0.852` and `33.36%` union mask area. Updated `COMMANDS.md` with `conda activate sam3`.
+- **Simple summary**: We ran our first real GPU smoke test of SAM 3 on your RTX 5050 across all four garbage prompts. It passed easily—using only 4.16 GB of your 8 GB VRAM and taking ~2 seconds on the very first image with a strong 0.85 confidence detection.
+
+### 2026-12-02 — Downloaded TACO dataset (200 images) & created `COMMANDS.md`
+- **Changes**:
+  - Created `COMMANDS.md` with all key commands (frontend server, `.env` sync, Phase 0 SAM 3 testing, TACO download, Git workflow, and upcoming backend/deployment commands).
+  - Cloned official `pedropro/TACO` into gitignored `datasets/taco_repo/`, added a resilient multi-threaded `eval_sam3/download_taco.py` helper (preferring full-res `flickr_url` so polygon masks align with `annotations.json`), downloaded 200/200 TACO images with 0 failures into `datasets/taco/data/`, and generated `datasets/manifest.csv`.
+- **Simple summary**: We put all your important project commands into one easy-to-use `COMMANDS.md` cheat sheet, cloned the official TACO repo, and downloaded 200 real TACO litter images (with their polygon mask annotations) into `datasets/taco/data/` so you can start testing SAM 3 right away.
+
+### 2026-12-02 — Built Phase 0 SAM 3 evaluation pipeline (`eval_sam3/`)
+- **Changes**:
+  - Created `eval_sam3/config.py`, `eval_sam3/prepare_dataset.py`, `eval_sam3/run_inference.py`, `eval_sam3/evaluate.py`, and `eval_sam3/report.py`.
+  - Created gitignored `datasets/raw/<category>/`, `datasets/taco/`, `datasets/annotations/`, and `eval_outputs/` directories and added `datasets/` & `eval_outputs/` to `.gitignore`.
+  - Added automatic TACO COCO dataset ingestion (`annotations.json` + `batch_*`), session-grouped 60/20/20 train/val/test splitting (zero session leakage), single-image multi-prompt SAM 3 inference (`bfloat16`, feature reuse across `"garbage pile"`, `"litter"`, `"trash bag"`, `"plastic waste"`, latency & peak VRAM logging), validation threshold sweeping (`score_threshold` + `min_area_ratio`), COCO polygon Mask IoU calculation, and an interactive `gallery.html` visual review page.
+  - Verified syntax (`py_compile`) and unit-tested grouped splitting & Precision/Recall/F1 math.
+- **Simple summary**: We built the full Phase 0 testing toolkit for SAM 3 so you can drop in your local phone photos and the TACO dataset, split them cleanly into train/val/test without duplicates leaking, run SAM 3 across all four prompts while measuring speed and GPU memory, calculate Precision/Recall/F1/IoU, and visually inspect every mask in a filterable HTML gallery.
 
 ### 2026-12-01 — Moved Supabase URL & key to `.env` for safe Git commits
 - **Changes**: Moved `SUPABASE_URL` and `SUPABASE_ANON_KEY` out of `frontend/config.js` into gitignored `.env`, added `.env.example`, created `serve_frontend.py` to serve `frontend/` and inject `/env.js` from `.env`, added `<script src="./env.js"></script>` to `frontend/index.html`, and added `frontend/env.js` to `.gitignore`. Verified `serve_frontend.py` and `.env` parsing.
