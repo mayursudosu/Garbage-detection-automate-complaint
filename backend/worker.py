@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +41,50 @@ def fetch_next_pending_job(client: Any) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
-def lock_job(client: Any, job_id: str) -> bool:
+def reclaim_stale_jobs(client: Any, timeout_sec: int, max_attempts: int) -> None:
+    """Recover jobs left in 'processing' by a worker that crashed or was killed.
+
+    Jobs whose processing started more than ``timeout_sec`` ago are put back to
+    'pending', unless they have already used ``max_attempts`` attempts, in which
+    case they are marked 'failed' so a photo that keeps crashing the worker
+    (e.g. GPU out-of-memory) cannot loop forever.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=timeout_sec)).isoformat()
+
+    failed = (
+        client.table("complaints")
+        .update(
+            {
+                "processing_status": "failed",
+                "processing_error": f"Worker stopped responding; gave up after {max_attempts} attempts.",
+            }
+        )
+        .eq("processing_status", "processing")
+        .lt("processing_started_at", cutoff)
+        .gte("processing_attempts", max_attempts)
+        .execute()
+    )
+    requeued = (
+        client.table("complaints")
+        .update({"processing_status": "pending"})
+        .eq("processing_status", "processing")
+        .lt("processing_started_at", cutoff)
+        .lt("processing_attempts", max_attempts)
+        .execute()
+    )
+    for label, resp in (("Re-queued", requeued), ("Failed", failed)):
+        for row in getattr(resp, "data", None) or []:
+            print(f"[worker] {label} stale job {row.get('id')}")
+
+
+def lock_job(client: Any, job_id: str, attempts: int) -> bool:
     resp = (
         client.table("complaints")
         .update(
             {
                 "processing_status": "processing",
                 "processing_started_at": datetime.now(timezone.utc).isoformat(),
+                "processing_attempts": attempts + 1,
             }
         )
         .eq("id", job_id)
@@ -64,7 +101,7 @@ def process_one_job(client: Any, processor: JobProcessor, storage: StorageServic
         return False
 
     job_id = str(job["id"])
-    if not lock_job(client, job_id):
+    if not lock_job(client, job_id, int(job.get("processing_attempts") or 0)):
         return False
 
     print(f"[worker] Locked job {job_id}")
@@ -137,7 +174,12 @@ def main() -> None:
     processor = JobProcessor(detector=detector, storage=storage, outputs_dir=BACKEND_DIR / "outputs")
     print(f"[worker] Ready. Polling every {cfg.poll_interval_sec}s...")
 
+    last_reclaim = 0.0
     while True:
+        # Check for stale jobs about once a minute, and always on startup.
+        if time.monotonic() - last_reclaim >= 60:
+            reclaim_stale_jobs(client, cfg.stale_job_timeout_sec, cfg.max_job_attempts)
+            last_reclaim = time.monotonic()
         did_work = process_one_job(client, processor, storage)
         if args.once:
             break

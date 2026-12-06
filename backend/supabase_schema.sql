@@ -25,6 +25,7 @@ create table if not exists public.complaints (
   manual_pin jsonb,
   processing_status text not null default 'pending' check (processing_status in ('pending', 'processing', 'completed', 'failed')),
   processing_started_at timestamptz,
+  processing_attempts integer not null default 0,
   processing_error text,
   garbage_detected boolean,
   reportable_garbage boolean,
@@ -37,6 +38,9 @@ create table if not exists public.complaints (
 
 create index if not exists idx_complaints_user_created on public.complaints (user_id, created_at desc);
 create index if not exists idx_complaints_processing_status on public.complaints (processing_status, created_at asc);
+
+-- Migration for databases created before processing_attempts existed (safe to re-run).
+alter table public.complaints add column if not exists processing_attempts integer not null default 0;
 
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()
