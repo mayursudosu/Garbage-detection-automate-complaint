@@ -1,6 +1,12 @@
 # Upstream cloned SAM 3 repository (managed separately)
 sam3/
 
+# Evaluation datasets and run outputs (large local files)
+datasets/
+eval_outputs/
+backend/outputs/
+backend/.env
+
 # Model weights (large binaries — do not commit)
 models/*
 !models/.gitkeep
@@ -40,7 +46,3 @@ env/
 frontend/env.js
 *.key
 hf_token
-
-# Evaluation datasets and run outputs (large local files)
-datasets/
-eval_outputs/

@@ -1,0 +1,15 @@
+# Core AI & Vision (installed in your sam3 conda GPU environment)
+torch>=2.7.0
+pillow>=10.0.0
+numpy>=1.26.0,<2.0.0
+scipy>=1.11.0
+huggingface-hub>=0.25.0
+
+# Hugging Face helpers (used by SAM 3 tooling)
+transformers>=4.45.0
+accelerate>=0.34.0
+
+# Supabase Worker Services
+supabase>=2.10.0
+python-dotenv>=1.0.1
+requests>=2.31.0
