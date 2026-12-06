@@ -35,6 +35,15 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Live end-to-end verification of the multi-photo flow (real submission)
+- **Changes**:
+  - **Migration applied**: ran the updated `backend/supabase_schema.sql` in the Supabase SQL Editor (adds `photo_paths jsonb` to `complaints` + backfills existing `photo_path` rows).
+  - **Automated worker test**: inserted a synthetic 2-photo pending row via the service role, ran `worker.py --once` → downloaded `input_0.jpg`/`input_1.jpg`, ran SAM 3 on each (photo 0: 6 piles, photo 1: 1 pile), aggregated `priority = high`, `photo_count = 2`, and uploaded `results/<job>/photo_0|photo_1/{overlay.png, mask_*.png}` (signed-URL fetch of an overlay returned a valid PNG). Test row and all test storage objects were deleted afterwards.
+  - **Real browser test**: signed in at `localhost:8000` and submitted **CMP-2026-14232** with 2 photos → the worker locked it within ~1s and returned `processing_status = completed`, `priority = high`, `garbage_detected = true`, `photo_count = 2`, `pile_count = 6`, with per-photo overlays under `results/<job>/photo_N/`. This exercised the full frontend upload path (`createRemoteComplaint` multi-upload + `photo_paths` insert).
+  - **UI checks**: photo grid attach / per-photo remove / "Remove All" all work; complaint cards show the photo strip with an "N photos" chip. `node --check` on every frontend file and `py_compile` on the backend are clean.
+  - **Docs & cleanup**: README quick-start, journey, ASCII flow diagram and worker description now describe the multi-photo flow (up to 4 photos, per-photo SAM 3, median aggregation, `results/<job>/photo_N/` artifacts). Added `.playwright-mcp/` (browser-test output) to `.gitignore`, and stopped the local frontend + worker processes when finished.
+- **Simple summary**: We applied the database update, pushed a two-photo complaint through the whole system from a real browser session, and confirmed the AI analysed each photo separately and saved an overlay picture for each one. Your complaint came back marked "high priority" within about a second. All test data was cleaned up and the local servers were stopped afterwards.
+
 ### 2026-12-07 — Multi-photo complaints: up to 4 photos, SAM 3 per photo, median priority
 - **Changes**:
   - **Schema** (`backend/supabase_schema.sql`): added a `photo_paths jsonb` column to `complaints` with an idempotent `alter table ... add column if not exists` + a backfill that wraps existing `photo_path` rows into `[photo_path]`. `photo_path` is kept as the first photo so old rows/code keep working. **Re-run this block in the Supabase SQL Editor before testing a multi-photo upload.**

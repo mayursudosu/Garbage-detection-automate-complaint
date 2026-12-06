@@ -2,7 +2,7 @@
 
 # 🗑️ CleanStreet
 
-**Free, open roadside-garbage detection that turns one photo into a mapped, prioritized civic complaint — powered by Meta SAM 3 on any GPU you have.**
+**Free, open roadside-garbage detection that turns up to four photos into a mapped, prioritized civic complaint — powered by Meta SAM 3 on any GPU you have.**
 
 [![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![SAM 3](https://img.shields.io/badge/Segmentation-Meta%20SAM%203-0d1117?logo=meta&logoColor=white)](https://github.com/facebookresearch/sam3)
@@ -20,7 +20,7 @@
 
 Citizens see garbage every day — and filing a complaint usually means typing an address into a portal. CleanStreet flips that:
 
-- 📸 **One photo is the whole workflow** — GPS is locked at capture, so location can't drift between photo and upload.
+- 📸 **Up to four photos per complaint** — camera or multi-file upload, GPS locked at capture so location can't drift; each photo is analysed separately and combined by *median* priority (one lucky close-up can't hijack the rating).
 - 🧠 **Real segmentation, not image labels** — Meta's SAM 3 finds and outlines *every* pile instance with 10 text prompts.
 - ⚡ **Sub-second to ~2s inference** — runs from a laptop GPU all the way to a free Google Colab session.
 - 🗺️ **Map-first results** — colored dots sized by priority, with photo, GPS-accuracy ring and cleanup acknowledgment.
@@ -72,9 +72,9 @@ Full step-by-step (checkpoint access, Supabase auth, OTP email): **[Full Setup G
 **The journey of one complaint:**
 
 1. **Capture** — citizen opens the camera in the browser; GPS is read *while the camera is open* (browser GPS → photo EXIF → manual pin, in that order).
-2. **Upload** — photo → private Supabase Storage bucket; complaint row inserted with `processing_status = 'pending'`.
-3. **Detect** — the worker polls every second, locks one job, runs SAM 3 with 10 prompts (`"garbage pile"`, `"plastic bottle"`, …), merges overlapping masks into distinct piles with union-find.
-4. **Rank** — priority comes from masks only: **area band + pile-count band** (no depth model, no invented m³ numbers). Borderline or low-confidence results are flagged **Needs Review**.
+2. **Upload** — photos → private Supabase Storage bucket (`<uid>/<code>/<n>.jpg`); complaint row inserted with `photo_paths` and `processing_status = 'pending'`.
+3. **Detect** — the worker polls every second, locks one job, downloads *all* photos, and runs SAM 3 with 10 prompts (`"garbage pile"`, `"plastic bottle"`, …) on each, merging overlapping masks into distinct piles with union-find.
+4. **Rank** — per-photo priority from masks only: **area band + pile-count band** (no depth model, no invented m³ numbers). Photos are combined by **median band**, pile counts by max — never summed. Borderline or low-confidence results are flagged **Needs Review**.
 5. **Map** — colored dot (red/amber/green, grey = needs review), photo, accuracy circle. Citizens confirm whether cleanup actually happened.
 6. **File** — the app drafts complaint text; a human approves and submits through the official channel.
 
@@ -84,24 +84,24 @@ Full step-by-step (checkpoint access, Supabase auth, OTP email): **[Full Setup G
 ```
 ┌─────────────────────────  BROWSER (phone / laptop)  ─────────────────────────┐
 │  1. Sign up / log in (email + 6-digit OTP)                                   │
-│  2. Open the camera (live view) or pick a photo                             │
+│  2. Open the camera (live view) or pick up to 4 photos                       │
 │  3. Location is locked AT CAPTURE:                                           │
-│        browser GPS  →  photo EXIF GPS  →  manual map pin (fallback)         │
-│  4. Submit → photo to Storage, complaint row with status = 'pending'         │
+│        browser GPS  →  photo EXIF GPS  →  manual map pin (fallback)          │
+│  4. Submit → photos to Storage, complaint row with status = 'pending'        │
 └──────────────────────────────────┬───────────────────────────────────────────┘
                                    ▼
 ┌─────────────────────────  AI WORKER (GPU or CPU)  ────────────────────────────┐
-│  5. Poll complaints table (default every 1s)                                 │
-│  6. Lock one pending job, download the photo                                │
-│  7. SAM 3 · 10 text prompts → merged into distinct piles                    │
-│  8. Priority: area band + pile-count band → low/medium/high/needs review    │
-│  9. Save mask_1..N.png + overlay.png + result.json                          │
-│ 10. Upload artifacts, write AI results back to the DB                        │
-└──────────────────────────────────┬───────────────────────────────────────────┘
+│  5. Poll complaints table (default every 1s)                                  │
+│  6. Lock one pending job, download every photo                                │
+│  7. SAM 3 · 10 text prompts → merged piles, run per photo                     │
+│  8. Priority: area band + pile-count band → low/medium/high/needs review      │
+│  9. Save mask_*.png + overlay.png + result.json (per photo)                   │
+│  10. Upload artifacts, median-priority results back to the DB                 │
+└───────────────────────────────────────────────────────────────────────────────┘
                                    ▼
 ┌─────────────────────────  BACK IN THE BROWSER  ─────────────────────────────┐
-│ 11. Complaint shows real priority  ·  12. Colored map dot + photo           │
-│ 13. Citizen acknowledges cleanup  ·  14. Assisted complaint filing          │
+│  11. Complaint shows real priority  ·  12. Colored map dot + photo          │
+│  13. Citizen acknowledges cleanup  ·  14. Assisted complaint filing         │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 </details>
@@ -306,7 +306,7 @@ python3 serve_frontend.py
 
 `serve_frontend.py` serves `frontend/` **and** injects your `.env` values as `/env.js` at runtime, so no key ever lives in a tracked file.
 
-Sign up with name + email + password, enter the 6-digit OTP, then **New Complaint → photo → note → Submit**. You should see `Complaint CMP-xxxx uploaded to Supabase`.
+Sign up with name + email + password, enter the 6-digit OTP, then **Register Complaint → 1–4 photos (camera or multi-upload) → note → Submit**. You should see `Complaint CMP-xxxx uploaded to Supabase`.
 
 ### 7. Run the AI Worker
 
@@ -324,7 +324,7 @@ python backend/worker.py
 [worker] Completed job 073b7a82-... (garbage=True, piles=6)
 ```
 
-The worker: polls for `pending` jobs → locks one → downloads the photo → runs SAM 3 → assigns priority → uploads `overlay.png` + `mask_*.png` → writes results back to the row. Everything also lands on disk at **`backend/outputs/<job_id>/`**.
+The worker: polls for `pending` jobs → locks one → downloads *every* photo (`input_0.jpg`, `input_1.jpg`, …) → runs SAM 3 on each → combines the per-photo bands by **median** → uploads `results/<job>/photo_N/{overlay.png, mask_*.png}` → writes the aggregated results back to the row. Per-photo detail lives in `ai_result.photos`; everything also lands on disk at **`backend/outputs/<job_id>/`** (single-photo jobs keep the flat `overlay.png` layout).
 
 > **Don't use `--once` for real use** — it processes at most one job and exits. It's a debug flag only.
 
