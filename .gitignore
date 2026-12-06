@@ -40,3 +40,7 @@ env/
 frontend/env.js
 *.key
 hf_token
+
+# Evaluation datasets and run outputs (large local files)
+datasets/
+eval_outputs/
