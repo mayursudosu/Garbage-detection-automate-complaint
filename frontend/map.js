@@ -4,12 +4,22 @@ const PIN_COLORS = {
   low: "#728E6D",
   resolved: "#1E6B34",
   closed_unverified: "#7D8A7A",
+  // Doubtful AI result: plain neutral marker, no priority styling (matches backend overlay rule)
+  not_rated: "#9AA39B",
 };
 
 function pinColor(complaint) {
   if (complaint.status === "resolved") return PIN_COLORS.resolved;
   if (complaint.status === "closed_unverified") return PIN_COLORS.closed_unverified;
-  return PIN_COLORS[complaint.priority] || "#15370D";
+  if (complaint.priority === "not_rated") return PIN_COLORS.not_rated;
+  return PIN_COLORS[complaint.priority] || PIN_COLORS.not_rated;
+}
+
+function pinRadius(complaint) {
+  if (complaint.priority === "high") return 11;
+  if (complaint.priority === "medium") return 9;
+  if (complaint.priority === "low") return 7;
+  return 7; // not_rated: uniform small dot, no intensity
 }
 
 function toGeoJSON(complaints) {
@@ -24,7 +34,7 @@ function toGeoJSON(complaints) {
         priority: c.priority,
         status: c.status,
         color: pinColor(c),
-        radius: c.priority === "high" ? 11 : c.priority === "medium" ? 9 : 7,
+        radius: pinRadius(c),
       },
     })),
   };
@@ -211,7 +221,7 @@ export class ComplaintMapView {
       .map((c) => {
         const { x, y } = project(c.lat, c.lon);
         const isSelected = c.id === this.selectedId;
-        const r = c.priority === "high" ? 10 : c.priority === "medium" ? 8.5 : 7;
+        const r = pinRadius(c);
         const fill = pinColor(c);
         return `
           <g class="fallback-pin" data-id="${c.id}" transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})">

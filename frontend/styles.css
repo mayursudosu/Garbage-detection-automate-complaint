@@ -538,6 +538,11 @@ button, input, select, textarea {
   color: var(--forest);
 }
 
+.badge-not_rated {
+  background: #ECEEEB;
+  color: var(--text-muted);
+}
+
 .badge-ongoing {
   background: #E9F0E6;
   color: var(--forest);
@@ -668,6 +673,7 @@ button, input, select, textarea {
 .dot-high { background: var(--danger); }
 .dot-medium { background: #C89B1E; }
 .dot-low { background: var(--sage); }
+.dot-not_rated { background: #9AA39B; }
 .dot-resolved { background: var(--success); }
 
 /* Map Page Layout */

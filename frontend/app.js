@@ -206,7 +206,7 @@ function createComplaintCard(c, compact = false) {
     <div class="complaint-top">
       <span class="complaint-id">${c.id}</span>
       <div class="badge-group">
-        <span class="badge badge-${c.priority}">${c.priority} priority</span>
+        <span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : `${c.priority} priority`}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
       </div>
     </div>
@@ -346,7 +346,7 @@ function renderHistoryTableMarkup(items) {
           <div class="muted">${c.address}</div>
         </td>
         <td>${c.ward}</td>
-        <td><span class="badge badge-${c.priority}">${c.priority}</span></td>
+        <td><span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : c.priority}</span></td>
         <td><span class="badge badge-${c.status}">${statusLabel(c.status)}</span></td>
         <td>${c.updatedAt}</td>
         <td>
