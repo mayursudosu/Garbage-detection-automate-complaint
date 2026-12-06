@@ -1529,3 +1529,91 @@ tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Complaint draft review ---------- */
+.draft-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.badge-draft-draft { background: var(--warn-bg); color: var(--warn); }
+.badge-draft-approved { background: var(--sage-soft); color: var(--forest); }
+.badge-draft-filed { background: var(--success-bg); color: var(--success); }
+
+.draft-review-box {
+  background: var(--warn-bg);
+  border: 1px solid var(--sand);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  color: var(--warn);
+}
+
+.draft-review-box ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.draft-photos {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.draft-photos figure {
+  margin: 0;
+}
+
+.draft-photos img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--sage-soft);
+}
+
+.draft-photos img[hidden] + figcaption::before {
+  content: "Not available · ";
+}
+
+.draft-photos figcaption {
+  font-size: 0.75rem;
+  margin-top: 4px;
+}
+
+#draft-body {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.draft-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--forest);
+}
+
+.modal .draft-confirm input {
+  width: auto;
+  margin-top: 3px;
+}
+
+.draft-footer {
+  flex-wrap: wrap;
+}
+
+.draft-footer-spacer {
+  flex: 1;
+}
+
+@media (max-width: 560px) {
+  .draft-photos {
+    grid-template-columns: 1fr;
+  }
+}
