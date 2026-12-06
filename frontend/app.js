@@ -11,6 +11,7 @@ import {
   getSignedStorageUrl,
 } from "./data.js";
 import { ComplaintMapView, LocationPickerMap } from "./map.js";
+import { FILING_CHANNELS } from "./config.js";
 import {
   BrowserLocationWatcher,
   extractExifGpsFromFile,
@@ -282,8 +283,9 @@ async function openDraftModal(id) {
   $("#draft-body").value = d.body || "";
   $("#draft-confirm").checked = status !== "draft";
   $("#draft-filed-ref").value = d.filing?.reference || "";
+  renderFilingChannels(d.filing?.channel);
 
-  ["#draft-address", "#draft-ward", "#draft-subject", "#draft-body", "#draft-confirm", "#draft-filed-ref"].forEach(
+  ["#draft-address", "#draft-ward", "#draft-subject", "#draft-body", "#draft-confirm", "#draft-filed-ref", "#draft-filed-via"].forEach(
     (sel) => ($(sel).disabled = locked)
   );
   $("#draft-filing").hidden = status === "draft";
@@ -334,7 +336,12 @@ async function saveDraft(action) {
       return;
     }
     nextStatus = "filed";
-    draft.filing = { reference: ref, at: nowIso };
+    draft.filing = {
+      reference: ref,
+      channel: $("#draft-filed-via").value,
+      at: nowIso,
+      opened_channels: c.draft.opened_channels || [],
+    };
   } else if (current === "approved") {
     const changed = subject !== c.draft.subject || body !== c.draft.body;
     if (changed) {
@@ -380,17 +387,145 @@ async function saveDraft(action) {
   renderAll();
 }
 
-async function copyDraftText() {
-  const text = `Subject: ${$("#draft-subject").value.trim()}\n\n${$("#draft-body").value.trim()}`;
+function draftPlainText() {
+  return `Subject: ${$("#draft-subject").value.trim()}\n\n${$("#draft-body").value.trim()}`;
+}
+
+async function copyDraftText(silent = false) {
   try {
-    await navigator.clipboard.writeText(text);
-    showToast("Complaint text copied.");
+    await navigator.clipboard.writeText(draftPlainText());
+    if (!silent) showToast("Complaint text copied.");
+    return true;
   } catch {
     const ta = $("#draft-body");
     ta.focus();
     ta.select();
     showToast("Copy blocked by the browser. Text selected; press Ctrl+C.");
+    return false;
   }
+}
+
+// ---------- Step 4: assisted filing ----------
+
+function escapeHtml(str) {
+  return String(str ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+}
+
+function renderFilingChannels(selectedId) {
+  const box = $("#draft-channels");
+  box.replaceChildren();
+  FILING_CHANNELS.forEach((ch) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-outline btn-sm";
+    btn.textContent = ch.label;
+    btn.addEventListener("click", () => openFilingChannel(ch));
+    box.appendChild(btn);
+  });
+
+  const sel = $("#draft-filed-via");
+  sel.replaceChildren();
+  [...FILING_CHANNELS, { id: "other", label: "Other" }].forEach((ch) => {
+    const opt = document.createElement("option");
+    opt.value = ch.id;
+    opt.textContent = ch.label;
+    sel.appendChild(opt);
+  });
+  if (selectedId) sel.value = selectedId;
+}
+
+async function openFilingChannel(ch) {
+  const c = state.complaints.find((x) => x.id === state.draftTargetId);
+  if (!c?.draft) return;
+
+  // Remember which channels were opened, so the filing record shows what was tried.
+  const opened = new Set(c.draft.opened_channels || []);
+  opened.add(ch.id);
+  c.draft = { ...c.draft, opened_channels: [...opened] };
+  $("#draft-filed-via").value = ch.id;
+
+  const subject = $("#draft-subject").value.trim();
+  const body = $("#draft-body").value.trim();
+
+  if (ch.kind === "portal") {
+    const copied = await copyDraftText(true);
+    window.open(ch.url, "_blank", "noopener");
+    if (copied) showToast("Complaint text copied. Paste it into the portal and attach the photo.");
+  } else if (ch.kind === "email") {
+    const href =
+      `mailto:${encodeURIComponent(ch.to || "")}` +
+      `?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    window.location.href = href;
+    showToast("Mail app opened. Remember to attach the photo.");
+  } else if (ch.kind === "phone") {
+    window.location.href = `tel:${ch.phone}`;
+  }
+}
+
+async function downloadDraftPhoto() {
+  const c = state.complaints.find((x) => x.id === state.draftTargetId);
+  if (!c?.photoDataUrl) {
+    showToast("No photo available for this complaint.");
+    return;
+  }
+  try {
+    const resp = await fetch(c.photoDataUrl);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${c.id}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    window.open(c.photoDataUrl, "_blank", "noopener");
+  }
+}
+
+function printDraftPdf() {
+  const c = state.complaints.find((x) => x.id === state.draftTargetId);
+  if (!c?.draft) return;
+  const subject = $("#draft-subject").value.trim();
+  const body = $("#draft-body").value.trim();
+  const overlay = $("#draft-overlay");
+  const overlaySrc = !overlay.hidden && overlay.src ? overlay.src : null;
+  const images = [
+    c.photoDataUrl ? `<figure><img src="${escapeHtml(c.photoDataUrl)}" alt="Site photo"><figcaption>Site photo</figcaption></figure>` : "",
+    overlaySrc ? `<figure><img src="${escapeHtml(overlaySrc)}" alt="AI detection"><figcaption>Garbage detected by AI (highlighted)</figcaption></figure>` : "",
+  ].join("");
+
+  const win = window.open("", "_blank");
+  if (!win) {
+    showToast("Pop-up blocked. Allow pop-ups to print the complaint.");
+    return;
+  }
+  win.document.write(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>${escapeHtml(c.id)} - Complaint</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; color: #111; max-width: 720px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 1.15rem; margin: 0 0 4px; }
+  .meta { color: #555; font-size: 0.85rem; margin-bottom: 18px; }
+  pre { white-space: pre-wrap; font-family: inherit; font-size: 0.98rem; line-height: 1.5; }
+  .photos { display: flex; gap: 12px; margin-top: 18px; }
+  figure { margin: 0; flex: 1; }
+  img { width: 100%; border: 1px solid #ccc; }
+  figcaption { font-size: 0.78rem; color: #555; margin-top: 4px; }
+  @media print { body { margin: 0 auto; } }
+</style></head>
+<body>
+  <h1>${escapeHtml(subject)}</h1>
+  <div class="meta">Prepared with CleanStreet · ${escapeHtml(new Date().toLocaleString("en-IN"))}</div>
+  <pre>${escapeHtml(body)}</pre>
+  <div class="photos">${images}</div>
+  <script>
+    const imgs = Array.from(document.images);
+    Promise.all(imgs.map((i) => i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; })))
+      .then(() => { window.focus(); window.print(); });
+  <\/script>
+</body></html>`);
+  win.document.close();
 }
 
 function createComplaintCard(c, compact = false) {
@@ -703,7 +838,9 @@ function setupEvents() {
   $("#draft-save-btn").addEventListener("click", () => saveDraft("save"));
   $("#draft-approve-btn").addEventListener("click", () => saveDraft("approve"));
   $("#draft-filed-btn").addEventListener("click", () => saveDraft("filed"));
-  $("#draft-copy-btn").addEventListener("click", copyDraftText);
+  $("#draft-copy-btn").addEventListener("click", () => copyDraftText());
+  $("#draft-pdf-btn").addEventListener("click", printDraftPdf);
+  $("#draft-photo-btn").addEventListener("click", downloadDraftPhoto);
 
   // New complaint modal (Photo + Note only, with 3-tier location detection)
   $("#open-new-complaint-btn").addEventListener("click", openNewComplaintModal);

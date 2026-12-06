@@ -1617,3 +1617,23 @@ tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+.draft-filing {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.draft-filing-help {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.draft-export-row,
+.draft-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

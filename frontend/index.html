@@ -404,9 +404,27 @@
           <input id="draft-confirm" type="checkbox" />
           <span>I confirm there is garbage at this location and the details above are correct.</span>
         </label>
-        <div id="draft-filing" hidden>
-          <label class="field-label" for="draft-filed-ref">Portal reference number (after you file it)</label>
-          <input id="draft-filed-ref" type="text" placeholder="e.g. BBMP Sahaaya complaint ID" />
+        <div id="draft-filing" class="draft-filing" hidden>
+          <strong class="field-label">File this complaint</strong>
+          <p class="muted draft-filing-help">
+            Download the PDF or photo, then pick where to file. Portals open in a new tab with the
+            complaint text already copied, so you can paste it in.
+          </p>
+          <div class="draft-export-row">
+            <button class="btn btn-outline btn-sm" id="draft-pdf-btn" type="button">Print / Save as PDF</button>
+            <button class="btn btn-outline btn-sm" id="draft-photo-btn" type="button">Download Photo</button>
+          </div>
+          <div id="draft-channels" class="draft-channels"></div>
+          <div class="form-row">
+            <div>
+              <label class="field-label" for="draft-filed-via">Filed via</label>
+              <select id="draft-filed-via"></select>
+            </div>
+            <div>
+              <label class="field-label" for="draft-filed-ref">Reference number</label>
+              <input id="draft-filed-ref" type="text" placeholder="Complaint ID from the portal" />
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal-footer draft-footer">
