@@ -175,7 +175,15 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([arr], { type: mime });
 }
 
-function mapRowToComplaint(row, signedPhotoUrl = null) {
+function photoPathsOf(row) {
+  const list = Array.isArray(row.photo_paths) ? row.photo_paths.filter(Boolean) : [];
+  if (list.length) return list;
+  return row.photo_path ? [row.photo_path] : [];
+}
+
+function mapRowToComplaint(row, urlMap = {}) {
+  const photoPaths = photoPathsOf(row);
+  const photoDataUrls = photoPaths.map((p) => urlMap[p]).filter(Boolean);
   return {
     id: row.code || row.id,
     dbId: row.id,
@@ -186,8 +194,10 @@ function mapRowToComplaint(row, signedPhotoUrl = null) {
     lon: row.lon,
     accuracy_m: row.accuracy_m,
     location: row.location || {},
-    photoPath: row.photo_path,
-    photoDataUrl: signedPhotoUrl,
+    photoPath: photoPaths[0] || null,
+    photoPaths,
+    photoDataUrl: photoDataUrls[0] || null,
+    photoDataUrls,
     priority: row.priority || "not_rated",
     volumeBand: row.volume_band || "Pending AI Check",
     status: row.status || "ongoing",
@@ -212,7 +222,7 @@ export async function fetchUserComplaints(userId) {
   if (error) throw error;
 
   const rows = data || [];
-  const paths = rows.map((r) => r.photo_path).filter(Boolean);
+  const paths = [...new Set(rows.flatMap((r) => photoPathsOf(r)))];
   const urlMap = {};
   if (paths.length) {
     const { data: signed } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(paths, 3600);
@@ -223,21 +233,30 @@ export async function fetchUserComplaints(userId) {
     }
   }
 
-  return rows.map((r) => mapRowToComplaint(r, urlMap[r.photo_path] || null));
+  return rows.map((r) => mapRowToComplaint(r, urlMap));
 }
 
-export async function createRemoteComplaint({ userId, note, loc, photoDataUrl }) {
+export async function createRemoteComplaint({ userId, note, loc, photoDataUrls, photoDataUrl }) {
   const sb = getSupabaseClient();
   if (!sb || !userId) throw new Error("Supabase session required.");
 
-  const code = `CMP-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
-  const photoPath = `${userId}/${code}.jpg`;
-  const blob = dataUrlToBlob(photoDataUrl);
+  const dataUrls = Array.isArray(photoDataUrls) && photoDataUrls.length
+    ? photoDataUrls
+    : photoDataUrl
+    ? [photoDataUrl]
+    : [];
+  if (!dataUrls.length) throw new Error("At least one photo is required.");
 
-  const { error: uploadErr } = await sb.storage
-    .from(STORAGE_BUCKET)
-    .upload(photoPath, blob, { contentType: "image/jpeg", upsert: true });
-  if (uploadErr) throw uploadErr;
+  const code = `CMP-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+  const photoPaths = dataUrls.map((_, index) => `${userId}/${code}/${index}.jpg`);
+
+  for (let i = 0; i < dataUrls.length; i++) {
+    const blob = dataUrlToBlob(dataUrls[i]);
+    const { error: uploadErr } = await sb.storage
+      .from(STORAGE_BUCKET)
+      .upload(photoPaths[i], blob, { contentType: "image/jpeg", upsert: true });
+    if (uploadErr) throw uploadErr;
+  }
 
   const payload = {
     code,
@@ -249,7 +268,8 @@ export async function createRemoteComplaint({ userId, note, loc, photoDataUrl })
     lon: loc.lon,
     accuracy_m: loc.accuracy_m,
     location: loc,
-    photo_path: photoPath,
+    photo_path: photoPaths[0],
+    photo_paths: photoPaths,
     priority: "not_rated",
     volume_band: "Pending SAM 3 check",
     status: "ongoing",
@@ -262,8 +282,15 @@ export async function createRemoteComplaint({ userId, note, loc, photoDataUrl })
   const { data, error } = await sb.from("complaints").insert(payload).select().single();
   if (error) throw error;
 
-  const { data: signed } = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(photoPath, 3600);
-  return mapRowToComplaint(data, signed?.signedUrl || photoDataUrl);
+  const { data: signed } = await sb.storage
+    .from(STORAGE_BUCKET)
+    .createSignedUrls(photoPaths, 3600);
+  const urlMap = {};
+  (Array.isArray(signed) ? signed : []).forEach((entry) => {
+    if (entry?.path && entry?.signedUrl) urlMap[entry.path] = entry.signedUrl;
+  });
+
+  return mapRowToComplaint(data, urlMap);
 }
 
 export async function updateRemoteComplaintAck(dbId, { status, authorityNote, acknowledgment }) {

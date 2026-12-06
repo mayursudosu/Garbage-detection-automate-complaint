@@ -1027,11 +1027,60 @@ tr:last-child td {
   background: var(--surface-warm);
 }
 
-.photo-preview-box img {
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  padding: 10px;
+}
+
+.photo-grid-item {
+  position: relative;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #fff;
+}
+
+.photo-grid-item img {
   width: 100%;
-  max-height: 200px;
+  height: 90px;
   object-fit: cover;
   display: block;
+}
+
+.photo-index-chip {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: rgba(14, 27, 11, 0.75);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.photo-remove-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(14, 27, 11, 0.75);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.photo-remove-btn:hover {
+  background: var(--danger);
 }
 
 .photo-preview-bar {
@@ -1260,6 +1309,28 @@ tr:last-child td {
   object-fit: cover;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
+}
+
+.complaint-photo-strip {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.complaint-thumb-strip {
+  max-height: 92px;
+}
+
+.photo-count-chip {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(14, 27, 11, 0.82);
+  color: #fff;
+  font-size: 11px;
 }
 
 /* Authentication Screen */

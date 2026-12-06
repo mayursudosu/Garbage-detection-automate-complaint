@@ -109,3 +109,21 @@ def overall_priority_from_detections(detections: list[dict[str, Any]]) -> str:
         return "not_rated"
     best = max(detections, key=lambda d: rank.get(d.get("priority", "not_rated"), 0))
     return best.get("priority", "not_rated")
+
+
+BAND_RANK = {"low": 1, "medium": 2, "high": 3, "not_rated": 0}
+RANK_BAND = {rank: band for band, rank in BAND_RANK.items()}
+
+
+def median_priority(priorities: list[str]) -> str:
+    """Combine per-photo priority bands for a multi-photo complaint.
+
+    Uses the median of the rated bands (photos that produced no rating are
+    ignored). Bands are never summed or maxed — one bright, close-up frame
+    must not drag the whole complaint to "high".
+    """
+    rated = sorted(BAND_RANK[p] for p in priorities if BAND_RANK.get(p, 0) > 0)
+    if not rated:
+        return "not_rated"
+    return RANK_BAND[rated[len(rated) // 2]]
+

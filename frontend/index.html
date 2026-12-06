@@ -370,13 +370,13 @@
       </div>
       <form id="new-complaint-form">
         <div class="modal-body">
-          <!-- 1. Photo Capture or Upload -->
+          <!-- 1. Photos Capture or Upload (up to 4) -->
           <div>
-            <span class="field-label">1. Garbage Photo <span class="required-dot">*</span></span>
+            <span class="field-label">1. Garbage Photos <span class="required-dot">*</span> <span class="muted">(up to 4 — different angles help the AI)</span></span>
             <div class="photo-input-actions">
               <button class="btn btn-outline btn-sm" id="start-camera-btn" type="button">Use Live Camera</button>
-              <label class="btn btn-outline btn-sm file-upload-label" for="nc-photo-file">Upload Photo</label>
-              <input id="nc-photo-file" type="file" accept="image/*" hidden />
+              <label class="btn btn-outline btn-sm file-upload-label" for="nc-photo-file">Upload Photos</label>
+              <input id="nc-photo-file" type="file" accept="image/*" multiple hidden />
             </div>
 
             <!-- Live Camera Viewfinder -->
@@ -388,12 +388,12 @@
               </div>
             </div>
 
-            <!-- Photo Preview -->
+            <!-- Photo Preview Grid -->
             <div class="photo-preview-box" id="photo-preview-box" hidden>
-              <img id="photo-preview-img" alt="Selected garbage photo preview" />
+              <div class="photo-grid" id="photo-grid"></div>
               <div class="photo-preview-bar">
                 <span id="photo-preview-meta" class="muted">Photo attached</span>
-                <button class="btn btn-link btn-sm" id="clear-photo-btn" type="button">Remove</button>
+                <button class="btn btn-link btn-sm" id="clear-photo-btn" type="button">Remove All</button>
               </div>
             </div>
           </div>

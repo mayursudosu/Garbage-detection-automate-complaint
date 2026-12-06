@@ -20,12 +20,22 @@ class StorageService:
         self.client = supabase_client
         self.bucket = bucket
 
-    def download_complaint_photo(self, remote_path: str, job_id: str) -> Path:
+    def download_complaint_photo(
+        self,
+        remote_path: str,
+        job_id: str,
+        dest_name: str | None = None,
+    ) -> Path:
+        """Download one complaint photo into outputs/<job_id>/<dest_name>.
+
+        ``dest_name`` lets multi-photo jobs keep several downloads side by
+        side (e.g. input_0.jpg, input_1.jpg) instead of overwriting.
+        """
         if self.client is None:
             raise RuntimeError("Supabase client is required to download remote complaint photos.")
         data = self.client.storage.from_(self.bucket).download(remote_path)
         ext = Path(remote_path).suffix or ".jpg"
-        local_path = self.outputs_dir / job_id / f"input{ext}"
+        local_path = self.outputs_dir / job_id / (dest_name or f"input{ext}")
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_bytes(data)
         return local_path

@@ -14,6 +14,8 @@ create table if not exists public.complaints (
   accuracy_m double precision,
   location jsonb not null default '{}'::jsonb,
   photo_path text,
+  -- Multi-photo complaints: all photo object paths (photo_path = first entry, kept for back-compat)
+  photo_paths jsonb not null default '[]'::jsonb,
   priority text not null default 'not_rated' check (priority in ('low', 'medium', 'high', 'not_rated')),
   volume_band text not null default 'Pending AI Check',
   status text not null default 'ongoing' check (status in ('ongoing', 'awaiting_ack', 'reopened', 'resolved', 'closed_unverified')),
@@ -37,6 +39,14 @@ create table if not exists public.complaints (
 
 create index if not exists idx_complaints_user_created on public.complaints (user_id, created_at desc);
 create index if not exists idx_complaints_processing_status on public.complaints (processing_status, created_at asc);
+
+-- Idempotent migration: multi-photo support (safe to re-run on an existing DB)
+alter table public.complaints add column if not exists photo_paths jsonb not null default '[]'::jsonb;
+
+update public.complaints
+set photo_paths = jsonb_build_array(photo_path)
+where photo_path is not null
+  and (photo_paths is null or photo_paths = '[]'::jsonb);
 
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()

@@ -69,28 +69,43 @@ def process_one_job(client: Any, processor: JobProcessor, storage: StorageServic
 
     print(f"[worker] Locked job {job_id}")
     try:
-        photo_path = job.get("photo_path")
-        if not photo_path:
+        photo_paths = [p for p in (job.get("photo_paths") or []) if p]
+        if not photo_paths and job.get("photo_path"):
+            photo_paths = [job["photo_path"]]
+        if not photo_paths:
             raise ValueError(f"Job {job_id} has no photo_path")
 
-        local_photo = storage.download_complaint_photo(photo_path, job_id=job_id)
-        result = processor.process_local_image(
-            image_path=local_photo,
+        job_dir = BACKEND_DIR / "outputs" / job_id
+        local_photos = [
+            storage.download_complaint_photo(
+                remote_path,
+                job_id=job_id,
+                dest_name=f"input_{index}{Path(remote_path).suffix or '.jpg'}",
+            )
+            for index, remote_path in enumerate(photo_paths)
+        ]
+
+        result = processor.process_images(
+            image_paths=local_photos,
             job_id=job_id,
             browser_gps=job.get("browser_gps"),
             manual_pin=job.get("manual_pin"),
         )
 
-        # Upload overlay & masks if generated
-        if result.get("overlay_path"):
-            local_overlay = BACKEND_DIR / result["overlay_path"]
-            remote_overlay = f"results/{job_id}/overlay.png"
-            storage.upload_artifact(local_overlay, remote_overlay, content_type="image/png")
-            result["overlay_remote_path"] = remote_overlay
+        # Upload per-photo overlays & masks (paths are relative to outputs/<job_id>)
+        for photo in result.get("photos", []):
+            if photo.get("overlay_path"):
+                local_overlay = BACKEND_DIR / photo["overlay_path"]
+                remote_overlay = f"results/{job_id}/{local_overlay.relative_to(job_dir)}"
+                storage.upload_artifact(local_overlay, remote_overlay, content_type="image/png")
+                photo["overlay_remote_path"] = remote_overlay
+
+        if result["photos"][0].get("overlay_remote_path"):
+            result["overlay_remote_path"] = result["photos"][0]["overlay_remote_path"]
 
         for det in result.get("detections", []):
             local_mask = BACKEND_DIR / det["mask_path"]
-            remote_mask = f"results/{job_id}/{local_mask.name}"
+            remote_mask = f"results/{job_id}/{local_mask.relative_to(job_dir)}"
             storage.upload_artifact(local_mask, remote_mask, content_type="image/png")
             det["mask_remote_path"] = remote_mask
 
@@ -105,7 +120,10 @@ def process_one_job(client: Any, processor: JobProcessor, storage: StorageServic
             }
         ).eq("id", job_id).execute()
 
-        print(f"[worker] Completed job {job_id} (garbage={result['garbage_detected']}, piles={len(result['detections'])})")
+        print(
+            f"[worker] Completed job {job_id} (garbage={result['garbage_detected']}, "
+            f"photos={result['photo_count']}, piles={result['pile_count']})"
+        )
         return True
 
     except Exception as exc:

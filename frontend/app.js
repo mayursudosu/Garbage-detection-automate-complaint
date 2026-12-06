@@ -190,8 +190,14 @@ async function submitAck() {
   renderAll();
 }
 
+function complaintPhotoUrls(c) {
+  if (Array.isArray(c.photoDataUrls) && c.photoDataUrls.length) return c.photoDataUrls;
+  return c.photoDataUrl ? [c.photoDataUrl] : [];
+}
+
 function createComplaintCard(c, compact = false) {
   const isSelected = c.id === state.selectedId;
+  const photoUrls = complaintPhotoUrls(c);
   const card = document.createElement("article");
   card.className = `complaint-card${isSelected ? " selected" : ""}`;
 
@@ -210,7 +216,23 @@ function createComplaintCard(c, compact = false) {
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
       </div>
     </div>
-    ${!compact && c.photoDataUrl ? `<img class="complaint-thumb" src="${c.photoDataUrl}" alt="Complaint photo for ${c.id}" />` : ""}
+    ${
+      !compact && photoUrls.length
+        ? `<div class="complaint-photo-strip">
+            ${photoUrls
+              .map(
+                (url, i) =>
+                  `<img class="complaint-thumb${photoUrls.length > 1 ? " complaint-thumb-strip" : ""}" src="${url}" alt="Complaint photo ${i + 1} for ${c.id}" />`
+              )
+              .join("")}
+            ${
+              photoUrls.length > 1
+                ? `<span class="photo-count-chip">${photoUrls.length} photos</span>`
+                : ""
+            }
+          </div>`
+        : ""
+    }
     <h3 class="complaint-title">${c.title}</h3>
     <div class="complaint-meta">
       <span><strong>Ward:</strong> ${c.ward}</span>
@@ -533,10 +555,10 @@ function setupEvents() {
 
 /* ---------- New Complaint Flow (Photo + Note + 3-Tier Location Detection) ---------- */
 
+const MAX_PHOTOS = 4;
+
 const draft = {
-  photoDataUrl: null,
-  photoOrigin: null, // "live_camera" | "upload"
-  photoName: null,
+  photos: [], // [{ dataUrl, origin: "live_camera" | "upload", name, exif }]
   browserValidation: null,
   exifLocation: null,
   manualLocation: null,
@@ -574,11 +596,9 @@ function resetDraftState() {
   draft.pickerMap?.destroy();
   draft.pickerMap = null;
 
-  draft.photoDataUrl = null;
-  draft.photoOrigin = null;
-  draft.photoName = null;
-  draft.browserValidation = null;
+  draft.photos = [];
   draft.exifLocation = null;
+  draft.browserValidation = null;
   draft.manualLocation = null;
   draft.activeLocation = null;
   draft.selectedPlaceLabel = null;
@@ -590,7 +610,7 @@ function resetDraftState() {
   $("#nc-photo-file").value = "";
   $("#picker-search-input").value = "";
   hidePickerSuggestions();
-  $("#photo-preview-box").hidden = true;
+  renderPhotoGrid();
   $("#camera-box").hidden = true;
   $("#manual-picker-box").hidden = true;
 }
@@ -643,10 +663,9 @@ function captureLivePhoto() {
   canvas.height = Math.round(video.videoHeight * scale);
   canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
 
-  draft.photoDataUrl = canvas.toDataURL("image/jpeg", 0.82);
-  draft.photoOrigin = "live_camera";
-  draft.photoName = `live_${Date.now()}.jpg`;
-  draft.exifLocation = null;
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+  if (!appendPhoto({ dataUrl, origin: "live_camera", name: `live_${Date.now()}.jpg` })) return;
+  syncExifLocation();
 
   // Lock latest browser GPS freshness check right at capture time
   if (draft.watcher) {
@@ -654,7 +673,7 @@ function captureLivePhoto() {
   }
 
   stopLiveCamera();
-  showPhotoPreview("Captured from live camera");
+  renderPhotoGrid("Captured from live camera");
   recomputeActiveLocation();
 
   if (!draft.activeLocation) {
@@ -662,20 +681,50 @@ function captureLivePhoto() {
   }
 }
 
+function appendPhoto(photo) {
+  if (draft.photos.length >= MAX_PHOTOS) {
+    showToast(`You can attach up to ${MAX_PHOTOS} photos per complaint.`);
+    return false;
+  }
+  draft.photos.push(photo);
+  return true;
+}
+
+function syncExifLocation() {
+  draft.exifLocation = draft.photos.find((p) => p.exif)?.exif || null;
+}
+
 async function handlePhotoUpload(e) {
-  const file = e.target.files?.[0];
-  if (!file) return;
+  const files = Array.from(e.target.files || []);
+  if (!files.length) return;
 
   stopLiveCamera();
-  draft.photoOrigin = "upload";
-  draft.photoName = file.name;
+  let added = 0;
 
-  // Create resized preview so localStorage stays lightweight
-  draft.photoDataUrl = await createThumbnailDataUrl(file);
-  showPhotoPreview(`Uploaded: ${file.name}`);
+  for (const file of files) {
+    if (draft.photos.length >= MAX_PHOTOS) {
+      showToast(`You can attach up to ${MAX_PHOTOS} photos per complaint.`);
+      break;
+    }
+    // Create resized preview so localStorage stays lightweight
+    const dataUrl = await createThumbnailDataUrl(file);
+    if (!dataUrl) continue;
 
-  // Feature 2: Photo EXIF GPS Extraction (fallback when browser GPS is unavailable)
-  draft.exifLocation = await extractExifGpsFromFile(file);
+    // Feature 2: Photo EXIF GPS Extraction (fallback when browser GPS is unavailable)
+    const exif = (await extractExifGpsFromFile(file)) || null;
+    draft.photos.push({ dataUrl, origin: "upload", name: file.name, exif });
+    added++;
+  }
+
+  e.target.value = "";
+  if (!added) return;
+
+  syncExifLocation();
+  renderPhotoGrid(
+    draft.photos.length > 1
+      ? `${draft.photos.length} photos attached (${draft.photos.length} of ${MAX_PHOTOS})`
+      : `Uploaded: ${files[0].name}`
+  );
   recomputeActiveLocation();
 
   if (!draft.activeLocation) {
@@ -705,19 +754,52 @@ function createThumbnailDataUrl(file) {
   });
 }
 
-function showPhotoPreview(metaText) {
-  $("#photo-preview-img").src = draft.photoDataUrl || "";
-  $("#photo-preview-meta").textContent = metaText;
-  $("#photo-preview-box").hidden = false;
+function renderPhotoGrid(metaText) {
+  const box = $("#photo-preview-box");
+  const grid = $("#photo-grid");
+
+  if (!draft.photos.length) {
+    grid.innerHTML = "";
+    box.hidden = true;
+    return;
+  }
+
+  grid.innerHTML = draft.photos
+    .map(
+      (p, i) => `
+      <figure class="photo-grid-item">
+        <img src="${p.dataUrl}" alt="Attached garbage photo ${i + 1}" />
+        <span class="photo-index-chip">${i + 1}</span>
+        <button type="button" class="photo-remove-btn" data-photo-remove="${i}" aria-label="Remove photo ${i + 1}">×</button>
+      </figure>`
+    )
+    .join("");
+
+  grid.querySelectorAll("[data-photo-remove]").forEach((btn) => {
+    btn.addEventListener("click", () => removePhoto(Number(btn.dataset.photoRemove)));
+  });
+
+  $("#photo-preview-meta").textContent =
+    metaText ||
+    (draft.photos.length === 1
+      ? "1 photo attached"
+      : `${draft.photos.length} photos attached (${draft.photos.length} of ${MAX_PHOTOS})`);
+  box.hidden = false;
+}
+
+function removePhoto(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= draft.photos.length) return;
+  draft.photos.splice(index, 1);
+  syncExifLocation();
+  renderPhotoGrid();
+  recomputeActiveLocation();
 }
 
 function clearAttachedPhoto() {
-  draft.photoDataUrl = null;
-  draft.photoOrigin = null;
-  draft.photoName = null;
+  draft.photos = [];
   draft.exifLocation = null;
   $("#nc-photo-file").value = "";
-  $("#photo-preview-box").hidden = true;
+  renderPhotoGrid();
   recomputeActiveLocation();
 }
 
@@ -915,8 +997,8 @@ function confirmManualPin() {
 async function handleNewComplaintSubmit(e) {
   e.preventDefault();
 
-  if (!draft.photoDataUrl) {
-    showToast("Please capture or upload a photo of the garbage first.");
+  if (!draft.photos.length) {
+    showToast("Please capture or upload at least one photo of the garbage first.");
     return;
   }
 
@@ -945,7 +1027,7 @@ async function handleNewComplaintSubmit(e) {
         userId: authState.session.user.id,
         note,
         loc,
-        photoDataUrl: draft.photoDataUrl,
+        photoDataUrls: draft.photos.map((p) => p.dataUrl),
       });
       state.complaints.unshift(created);
       state.selectedId = created.id;
@@ -968,9 +1050,10 @@ async function handleNewComplaintSubmit(e) {
       lon: loc.lon,
       accuracy_m: loc.accuracy_m,
       location: { ...loc },
-      photoDataUrl: draft.photoDataUrl,
+      photoDataUrl: draft.photos[0].dataUrl,
+      photoDataUrls: draft.photos.map((p) => p.dataUrl),
       priority: "medium",
-      volumeBand: "Pending SAM 3 + Depth",
+      volumeBand: "Pending SAM 3 Check",
       status: "ongoing",
       createdAt: now,
       updatedAt: now,
