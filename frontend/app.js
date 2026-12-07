@@ -266,17 +266,33 @@ async function openDraftModal(id) {
     reasons.hidden = true;
   }
 
-  const photo = $("#draft-photo");
-  photo.hidden = !c.photoDataUrl;
-  if (c.photoDataUrl) photo.src = c.photoDataUrl;
+  const photoBox = $("#draft-photos");
+  photoBox.querySelectorAll("figure:not(#draft-overlay-figure)").forEach((f) => f.remove());
+  const photoUrls = complaintPhotoUrls(c);
+  const overlayFig = $("#draft-overlay-figure");
+  photoUrls.forEach((url, i) => {
+    const fig = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = `Complaint photo ${i + 1}`;
+    const cap = document.createElement("figcaption");
+    cap.className = "muted";
+    cap.textContent = photoUrls.length > 1 ? `Your photo ${i + 1} of ${photoUrls.length}` : "Your photo";
+    fig.append(img, cap);
+    photoBox.insertBefore(fig, overlayFig);
+  });
+  $("#draft-photo-btn").textContent = photoUrls.length > 1 ? "Download Photos" : "Download Photo";
+
   const overlay = $("#draft-overlay");
   overlay.hidden = true;
+  overlayFig.hidden = true;
   overlay.removeAttribute("src");
   if (d.fields?.overlay_path) {
     getSignedStorageUrl(d.fields.overlay_path).then((url) => {
       if (url && state.draftTargetId === id) {
         overlay.src = url;
         overlay.hidden = false;
+        overlayFig.hidden = false;
       }
     });
   }
@@ -468,24 +484,30 @@ async function openFilingChannel(ch) {
 
 async function downloadDraftPhoto() {
   const c = state.complaints.find((x) => x.id === state.draftTargetId);
-  if (!c?.photoDataUrl) {
+  const urls = c ? complaintPhotoUrls(c) : [];
+  if (!urls.length) {
     showToast("No photo available for this complaint.");
     return;
   }
-  try {
-    const resp = await fetch(c.photoDataUrl);
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${c.id}.jpg`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch {
-    window.open(c.photoDataUrl, "_blank", "noopener");
+  for (let i = 0; i < urls.length; i++) {
+    const name = urls.length > 1 ? `${c.id}-${i + 1}.jpg` : `${c.id}.jpg`;
+    try {
+      const resp = await fetch(urls[i]);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (urls.length > 1) await new Promise((r) => setTimeout(r, 400));
+    } catch {
+      window.open(urls[i], "_blank", "noopener");
+    }
   }
+  if (urls.length > 1) showToast(`${urls.length} photos downloaded as ${c.id}-1.jpg … ${c.id}-${urls.length}.jpg`);
 }
 
 function printDraftPdf() {
@@ -495,8 +517,14 @@ function printDraftPdf() {
   const body = $("#draft-body").value.trim();
   const overlay = $("#draft-overlay");
   const overlaySrc = !overlay.hidden && overlay.src ? overlay.src : null;
+  const photoUrls = complaintPhotoUrls(c);
   const images = [
-    c.photoDataUrl ? `<figure><img src="${escapeHtml(c.photoDataUrl)}" alt="Site photo"><figcaption>Site photo</figcaption></figure>` : "",
+    ...photoUrls.map(
+      (url, i) =>
+        `<figure><img src="${escapeHtml(url)}" alt="Site photo ${i + 1}"><figcaption>Site photo${
+          photoUrls.length > 1 ? ` ${i + 1} of ${photoUrls.length}` : ""
+        }</figcaption></figure>`
+    ),
     overlaySrc ? `<figure><img src="${escapeHtml(overlaySrc)}" alt="AI detection"><figcaption>Garbage detected by AI (highlighted)</figcaption></figure>` : "",
   ].join("");
 

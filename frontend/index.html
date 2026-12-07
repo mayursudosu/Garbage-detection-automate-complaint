@@ -374,12 +374,8 @@
           <span id="draft-meta" class="muted"></span>
         </div>
         <div id="draft-review-reasons" class="draft-review-box" hidden></div>
-        <div class="draft-photos">
-          <figure>
-            <img id="draft-photo" alt="Complaint photo" />
-            <figcaption class="muted">Your photo</figcaption>
-          </figure>
-          <figure>
+        <div class="draft-photos" id="draft-photos">
+          <figure id="draft-overlay-figure" hidden>
             <img id="draft-overlay" alt="AI detection overlay" />
             <figcaption class="muted">AI detection</figcaption>
           </figure>
@@ -407,7 +403,7 @@
         <div id="draft-filing" class="draft-filing" hidden>
           <strong class="field-label">File this complaint</strong>
           <p class="muted draft-filing-help">
-            Download the PDF or photo, then pick where to file. Portals open in a new tab with the
+            Download the PDF or photos, then pick where to file. Portals open in a new tab with the
             complaint text already copied, so you can paste it in.
           </p>
           <div class="draft-export-row">

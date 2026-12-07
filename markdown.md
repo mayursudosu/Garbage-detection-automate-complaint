@@ -35,6 +35,14 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Merged the drafting / assisted-filing branch and adapted it to multi-photo
+- **Changes**:
+  - **Merge**: cherry-picked the six newest commits from `https://github.com/NoCache-69/bs` (fetched as `bs/main`) onto `8f748ee` — stuck-job reclaim, Nominatim + ward geocoding, complaint-draft builder, draft review panel, assisted filing (PDF/photo downloads, filing channels), storage bucket-name fix, and the matching docs. Conflicts resolved in `backend/supabase_schema.sql` (kept the `photo_paths` migration alongside the new `processing_attempts`/`complaint_draft`/`draft_status` ones), `frontend/app.js` (kept the multi-photo strip and added the draft panel block) and `markdown.md` (change-log entries ordered newest first).
+  - **Multi-photo adaptation of the merged features**: the review modal now renders every photo (`Your photo N of M`) with the AI overlay figure kept separate, **Download Photos** saves each file as `<code>-N.jpg` (label switches to "Download Photo" for a single photo), and the print/PDF page includes every photo with a caption. `build_complaint_draft()` now carries `photo_paths` + `photo_count` in its fields and says "N photos of the site are attached." when there is more than one, falling back to `photo_path` for old rows.
+  - **Verified**: `py_compile` on all backend files and `node --check` on every frontend file; draft builder unit-tested offline for both a 2-photo and a 1-photo complaint; browser smoke test of the **Review Draft** modal (2 photo figures + hidden overlay figure, "Download Photos" label, print button, all 4 filing channels, complaint text reading "2 photos of the site are attached.") with the test complaint removed afterwards. A phantom `FILING_CHANNELS` import error turned out to be a stale browser cache of `config.js`, cleared with CDP.
+  - **Needs a DB update:** re-run `backend/supabase_schema.sql` in the Supabase SQL Editor (adds `processing_attempts`, `complaint_draft`, `draft_status`).
+- **Simple summary**: The other developer's branch — which writes the complaint letter for you, shows it for review in the app, and helps you file it (print to PDF, download the photos, open the government portal or email) — has been merged into our repo and made to work with multiple photos. The draft now shows all your photos, downloads them all with sensible names, and the letter says "2 photos of the site are attached" when you sent more than one. Everything was syntax-checked and tried in the browser; the database still needs one SQL update before the new draft fields are stored.
+
 ### 2026-12-07 — Live end-to-end verification of the multi-photo flow (real submission)
 - **Changes**:
   - **Migration applied**: ran the updated `backend/supabase_schema.sql` in the Supabase SQL Editor (adds `photo_paths jsonb` to `complaints` + backfills existing `photo_path` rows).

@@ -83,6 +83,10 @@ def build_complaint_draft(
     if note == "Roadside garbage reported via photo":
         note = ""
 
+    photo_paths = [p for p in (complaint.get("photo_paths") or []) if p]
+    if not photo_paths and complaint.get("photo_path"):
+        photo_paths = [complaint["photo_path"]]
+
     fields: dict[str, Any] = {
         "reference": complaint.get("code") or result.get("job_id"),
         "category": CATEGORY,
@@ -104,7 +108,9 @@ def build_complaint_draft(
         "waste_types": waste,
         "coverage_percent": round(100 * (result.get("metrics") or {}).get("union_area_ratio", 0), 1),
         "citizen_note": note or None,
-        "photo_path": complaint.get("photo_path"),
+        "photo_path": photo_paths[0] if photo_paths else None,
+        "photo_paths": photo_paths,
+        "photo_count": len(photo_paths),
         "overlay_path": result.get("overlay_remote_path"),
     }
 
@@ -143,7 +149,10 @@ def build_complaint_draft(
     if fields["citizen_note"]:
         lines.append(f"Citizen's note: {fields['citizen_note']}")
     lines.append("")
-    lines.append("A photo of the site is attached.")
+    if len(photo_paths) > 1:
+        lines.append(f"{len(photo_paths)} photos of the site are attached.")
+    else:
+        lines.append("A photo of the site is attached.")
     lines.append("")
     lines.append("Thank you.")
 
