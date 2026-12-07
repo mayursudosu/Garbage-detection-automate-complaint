@@ -145,3 +145,9 @@ python backend/worker.py
   - Schema + RLS + grants are live (see `backend/supabase_schema.sql`). Re-run the full SQL block if policies are ever reset.
 - **Frontend Deployment:**
   - Deploy `frontend/` to Cloudflare Pages over HTTPS so live phone camera + GPS work outdoors.
+
+### Run the backend tests (no GPU / Supabase needed)
+```bash
+pip install -r backend/requirements-test.txt
+python3 -m pytest
+```

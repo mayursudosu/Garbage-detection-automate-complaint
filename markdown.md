@@ -35,6 +35,15 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Automated backend tests
+- **Changes**:
+  - **Test suite** (`backend/tests/`): 92 `pytest` tests across priority bands, mask size, reportability rules, location resolution (incl. real EXIF GPS written by Pillow), complaint drafts, ward lookup and Nominatim handling, the full job pipeline, and the worker (locking, stale-job reclaim, owner-folder check, failure handling, duplicates).
+  - **Fakes** (`backend/tests/conftest.py`): a recording Supabase client, a fake SAM 3 detector that draws square masks, and an image helper, so tests run in under a second with no GPU, network or database.
+  - **Setup**: `pytest.ini` (run `python3 -m pytest` from the root) and `backend/requirements-test.txt` (pytest, numpy, pillow, requests; no torch).
+  - **Docs**: "Automated Tests" section in the README and the command in `COMMANDS.md`.
+- **Verified:** `92 passed in 0.28s` in a clean virtualenv with only the test requirements.
+- **Simple summary**: The backend now has a set of automatic checks that run in under a second on any laptop. If a future change breaks priority rules, drafts, location handling or the worker, the tests will catch it.
+
 ### 2026-12-07 — Duplicate complaint detection
 - **Changes**:
   - **Matching** (`backend/services/duplicates.py`, new): after the AI step, a reportable complaint is compared with earlier open, processed, non-duplicate complaints from any user within `DUPLICATE_RADIUS_M` (default 40 m; bounding-box query + haversine). The oldest match becomes the original.

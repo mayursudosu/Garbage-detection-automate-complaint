@@ -417,6 +417,28 @@ Output (printed + saved to `backend/outputs/my_test/`):
 
 ---
 
+## Automated Tests
+
+The backend has a `pytest` suite in `backend/tests/` (92 tests, under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
+
+```bash
+pip install -r backend/requirements-test.txt   # pytest, numpy, pillow, requests
+python3 -m pytest                              # run from the project root
+```
+
+| File | Covers |
+|---|---|
+| `test_priority.py` | area / pile-count bands, boundary + low-confidence review flags, multi-photo median |
+| `test_volume_and_validation.py` | mask area ratio, edge cut-off, "is this reportable?" rules |
+| `test_location_utils.py` | coordinate checks, browser-GPS accuracy/age limits, EXIF GPS, manual pin → GPS → EXIF → unavailable order |
+| `test_complaint_draft.py` | letter text, IST timestamps, missing address/ward flagged instead of guessed, multi-photo wording |
+| `test_geocoding.py` | ward polygons (holes, MultiPolygon), boundary ambiguity, Nominatim parsing/caching/errors |
+| `test_job_processor.py` | full pipeline with a fake detector: masks/overlay/result.json, multi-photo aggregation, downscaling |
+| `test_worker.py` | job locking, stale-job reclaim, foreign photo paths rejected, failure handling, duplicate linking |
+| `test_duplicates.py` | distance, radius, choosing the oldest open original |
+
+---
+
 ## Running the SAM 3 Evaluation (Phase 0)
 
 Prove detection quality before trusting it (full guide in [`COMMANDS.md`](COMMANDS.md)):
