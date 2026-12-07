@@ -35,6 +35,14 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Admin portal: login lockout, session tokens, working photos
+- **Changes**:
+  - **Schema** (`backend/supabase_schema.sql`): `admins` gains `failed_attempts` / `locked_until`; new `admin_sessions` table (SHA-256 of the token, 8-hour expiry). `admin_authenticate` now never raises (so failed attempts are actually counted), locks an account for 15 minutes after 5 wrong passwords, and returns a session token. All other admin RPCs take `p_token` instead of username+password; new `admin_logout` and `admin_whoami`. `admin_check_actor` is no longer callable from the browser. Minimum new-admin password raised to 10 characters. Old function signatures are dropped by the script.
+  - **Photo signing** (`serve_frontend.py`): `POST /admin-api/sign-photos` verifies the admin token and signs storage URLs with the service-role key from `backend/.env` (admins have no Supabase auth user, so storage RLS refused them before).
+  - **Portal** (`frontend/admin.js`, `admin.html`): stores only the token in `sessionStorage`, re-validates it on reload, logs out server-side, sends you back to login when the session expires, and fetches photo URLs through the new endpoint.
+- **Needs:** re-run `backend/supabase_schema.sql`; `SUPABASE_SERVICE_ROLE_KEY` must be set in `backend/.env` on the machine running `serve_frontend.py`. Existing admins must sign in again.
+- **Simple summary**: Someone guessing admin passwords now gets locked out after 5 tries, the admin's password is no longer kept in the browser after login, and complaint photos now show up in the admin portal for every citizen.
+
 ### 2026-12-07 — Security fixes from the codebase review
 - **Changes**:
   - **Column guard** (`backend/supabase_schema.sql`): new `guard_citizen_complaint_write` trigger. On insert, citizens' AI/priority/processing/draft fields are reset to defaults and every photo path must be inside their own `<uid>/` folder. On update, only `status` (to `resolved`/`reopened`), `acknowledgment`, `authority_note`, `address`, `ward`, `complaint_draft` and `draft_status` (once a draft exists) can change. The worker (service role) and admin RPCs are unaffected.

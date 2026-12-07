@@ -231,54 +231,138 @@ create table if not exists public.admins (
 alter table public.admins enable row level security;
 revoke all on public.admins from anon, authenticated;
 
--- Verifies an admin account. Raises on failure so callers can bail out early.
-create or replace function public.admin_check_actor(p_actor_username text, p_actor_password text)
-returns void
+-- Brute-force protection: per-account failed-login counter + temporary lock.
+alter table public.admins add column if not exists failed_attempts integer not null default 0;
+alter table public.admins add column if not exists locked_until timestamptz;
+
+-- Sessions: login returns a random token; only its SHA-256 hash is stored.
+-- Every other admin RPC takes the token, so the password is sent only once.
+create table if not exists public.admin_sessions (
+  token_hash text primary key,
+  admin_id uuid not null references public.admins(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+alter table public.admin_sessions enable row level security;
+revoke all on public.admin_sessions from anon, authenticated;
+
+-- Old password-per-call signatures (replaced by token-based ones below).
+drop function if exists public.admin_check_actor(text, text);
+drop function if exists public.admin_create_admin(text, text, text, text);
+drop function if exists public.admin_list_admins(text, text);
+drop function if exists public.admin_list_users(text, text, uuid);
+drop function if exists public.admin_list_complaints(text, text, uuid, text);
+drop function if exists public.admin_set_status(text, text, text, text, text);
+drop function if exists public.admin_authenticate(text, text);
+
+-- Resolves a session token to its admin id. Raises if missing/expired.
+-- Tokens are 256-bit random values, so guessing them is not feasible.
+create or replace function public.admin_check_actor(p_token text)
+returns uuid
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
+declare
+  v_admin uuid;
 begin
-  if not exists (
-    select 1 from public.admins a
-    where a.username = p_actor_username
-      and a.password_hash = crypt(p_actor_password, a.password_hash)
-  ) then
-    raise exception 'Invalid admin credentials';
+  select s.admin_id into v_admin
+  from public.admin_sessions s
+  where s.token_hash = encode(digest(coalesce(p_token, ''), 'sha256'), 'hex')
+    and s.expires_at > now();
+  if v_admin is null then
+    raise exception 'Admin session expired or invalid. Please sign in again.';
   end if;
+  return v_admin;
 end;
 $$;
 
--- Login: returns the admin's id/name when the password matches, nothing otherwise.
+-- Login. Never raises (so the failed-attempt counter is committed); returns
+-- either a session token or an error message.
+-- 5 wrong passwords lock the account for 15 minutes.
 create or replace function public.admin_authenticate(p_username text, p_password text)
-returns table (admin_id uuid, admin_name text)
+returns table (admin_id uuid, admin_name text, session_token text, expires_at timestamptz, error text)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  a public.admins%rowtype;
+  v_token text;
+  v_expires timestamptz := now() + interval '8 hours';
+begin
+  select * into a from public.admins where username = p_username;
+
+  if not found then
+    -- Spend the same bcrypt time as a real check so usernames can't be probed by timing.
+    perform crypt(coalesce(p_password, ''), gen_salt('bf'));
+    return query select null::uuid, null::text, null::text, null::timestamptz, 'Invalid username or password.'::text;
+    return;
+  end if;
+
+  if a.locked_until is not null and a.locked_until > now() then
+    return query select null::uuid, null::text, null::text, null::timestamptz,
+      'Too many failed attempts. Try again after ' || to_char(a.locked_until at time zone 'Asia/Kolkata', 'HH24:MI') || ' IST.';
+    return;
+  end if;
+
+  if a.password_hash <> crypt(coalesce(p_password, ''), a.password_hash) then
+    update public.admins
+    set failed_attempts = failed_attempts + 1,
+        locked_until = case when failed_attempts + 1 >= 5 then now() + interval '15 minutes' else locked_until end
+    where id = a.id;
+    return query select null::uuid, null::text, null::text, null::timestamptz, 'Invalid username or password.'::text;
+    return;
+  end if;
+
+  update public.admins set failed_attempts = 0, locked_until = null where id = a.id;
+  delete from public.admin_sessions where admin_sessions.expires_at <= now();
+  v_token := encode(gen_random_bytes(32), 'hex');
+  insert into public.admin_sessions (token_hash, admin_id, expires_at)
+  values (encode(digest(v_token, 'sha256'), 'hex'), a.id, v_expires);
+
+  return query select a.id, a.username, v_token, v_expires, null::text;
+end;
+$$;
+
+create or replace function public.admin_logout(p_token text)
+returns void
 language sql
 security definer
 set search_path = public, extensions
 as $$
-  select a.id, a.username
-  from public.admins a
-  where a.username = p_username
-    and a.password_hash = crypt(p_password, a.password_hash);
+  delete from public.admin_sessions
+  where token_hash = encode(digest(coalesce(p_token, ''), 'sha256'), 'hex');
+$$;
+
+-- Who am I (used by the portal on reload and by serve_frontend.py before signing photo URLs).
+create or replace function public.admin_whoami(p_token text)
+returns table (admin_id uuid, admin_name text)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_admin uuid := public.admin_check_actor(p_token);
+begin
+  return query select a.id, a.username from public.admins a where a.id = v_admin;
+end;
 $$;
 
 -- Add a new admin (only an already-signed-in admin can do this).
-create or replace function public.admin_create_admin(
-  p_actor_username text, p_actor_password text,
-  p_new_username text, p_new_password text
-)
+create or replace function public.admin_create_admin(p_token text, p_new_username text, p_new_password text)
 returns boolean
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
 begin
-  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  perform public.admin_check_actor(p_token);
   if p_new_username is null or length(trim(p_new_username)) < 3 then
     raise exception 'Username must be at least 3 characters';
   end if;
-  if p_new_password is null or length(p_new_password) < 6 then
-    raise exception 'Password must be at least 6 characters';
+  if p_new_password is null or length(p_new_password) < 10 then
+    raise exception 'Password must be at least 10 characters';
   end if;
   insert into public.admins (username, password_hash)
   values (trim(p_new_username), crypt(p_new_password, gen_salt('bf')))
@@ -287,24 +371,21 @@ begin
 end;
 $$;
 
-create or replace function public.admin_list_admins(p_actor_username text, p_actor_password text)
+create or replace function public.admin_list_admins(p_token text)
 returns table (admin_id uuid, admin_name text, admin_created_at timestamptz)
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
 begin
-  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  perform public.admin_check_actor(p_token);
   return query
   select a.id, a.username, a.created_at from public.admins a order by a.created_at;
 end;
 $$;
 
 -- Every citizen account (read straight from auth.users by the function owner).
-create or replace function public.admin_list_users(
-  p_actor_username text, p_actor_password text,
-  p_user_id uuid default null
-)
+create or replace function public.admin_list_users(p_token text, p_user_id uuid default null)
 returns table (
   user_id uuid, user_email text, signed_up_at timestamptz, last_signed_in timestamptz,
   complaint_count bigint, open_complaints bigint, resolved_complaints bigint
@@ -314,9 +395,9 @@ security definer
 set search_path = public, extensions
 as $$
 begin
-  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  perform public.admin_check_actor(p_token);
   return query
-  select u.id, u.email, u.created_at, u.last_sign_in_at,
+  select u.id, u.email::text, u.created_at, u.last_sign_in_at,
          count(c.id),
          count(c.id) filter (where c.status in ('ongoing', 'awaiting_ack', 'reopened')),
          count(c.id) filter (where c.status in ('resolved', 'closed_unverified'))
@@ -330,8 +411,7 @@ $$;
 
 -- Every complaint, all columns, optionally filtered by citizen or free text.
 create or replace function public.admin_list_complaints(
-  p_actor_username text, p_actor_password text,
-  p_user_id uuid default null, p_search text default null
+  p_token text, p_user_id uuid default null, p_search text default null
 )
 returns setof public.complaints
 language plpgsql
@@ -339,7 +419,7 @@ security definer
 set search_path = public, extensions
 as $$
 begin
-  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  perform public.admin_check_actor(p_token);
   return query
   select * from public.complaints c
   where (p_user_id is null or c.user_id = p_user_id)
@@ -356,9 +436,7 @@ $$;
 
 -- Move a complaint between statuses (mark cleaned, reopen, close).
 create or replace function public.admin_set_status(
-  p_actor_username text, p_actor_password text,
-  p_code text, p_new_status text,
-  p_authority_note text default null
+  p_token text, p_code text, p_new_status text, p_authority_note text default null
 )
 returns boolean
 language plpgsql
@@ -366,7 +444,7 @@ security definer
 set search_path = public, extensions
 as $$
 begin
-  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  perform public.admin_check_actor(p_token);
   if p_new_status not in ('ongoing', 'awaiting_ack', 'reopened', 'resolved', 'closed_unverified') then
     raise exception 'Invalid status %', p_new_status;
   end if;
@@ -378,13 +456,22 @@ begin
 end;
 $$;
 
--- The anon key may call these (they verify the admin password themselves);
--- everything else on the table stays locked.
+-- Functions are executable by PUBLIC by default: revoke, then grant only the
+-- portal's entry points. admin_check_actor stays internal.
+revoke execute on function public.admin_check_actor(text) from public, anon, authenticated;
 revoke execute on function public.admin_authenticate(text, text) from public;
+revoke execute on function public.admin_logout(text) from public;
+revoke execute on function public.admin_whoami(text) from public;
+revoke execute on function public.admin_create_admin(text, text, text) from public;
+revoke execute on function public.admin_list_admins(text) from public;
+revoke execute on function public.admin_list_users(text, uuid) from public;
+revoke execute on function public.admin_list_complaints(text, uuid, text) from public;
+revoke execute on function public.admin_set_status(text, text, text, text) from public;
 grant execute on function public.admin_authenticate(text, text) to anon, authenticated;
-grant execute on function public.admin_check_actor(text, text) to anon, authenticated;
-grant execute on function public.admin_create_admin(text, text, text, text) to anon, authenticated;
-grant execute on function public.admin_list_admins(text, text) to anon, authenticated;
-grant execute on function public.admin_list_users(text, text, uuid) to anon, authenticated;
-grant execute on function public.admin_list_complaints(text, text, uuid, text) to anon, authenticated;
-grant execute on function public.admin_set_status(text, text, text, text, text) to anon, authenticated;
+grant execute on function public.admin_logout(text) to anon, authenticated;
+grant execute on function public.admin_whoami(text) to anon, authenticated;
+grant execute on function public.admin_create_admin(text, text, text) to anon, authenticated;
+grant execute on function public.admin_list_admins(text) to anon, authenticated;
+grant execute on function public.admin_list_users(text, uuid) to anon, authenticated;
+grant execute on function public.admin_list_complaints(text, uuid, text) to anon, authenticated;
+grant execute on function public.admin_set_status(text, text, text, text) to anon, authenticated;

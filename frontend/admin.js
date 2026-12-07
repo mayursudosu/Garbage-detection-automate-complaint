@@ -60,28 +60,39 @@ function rowSpan(cols) {
 
 async function rpc(name, params) {
   if (!db) throw new Error("Supabase is not configured (check .env / env.js).");
-  const creds = { p_actor_username: session.username, p_actor_password: session.password };
-  const { data, error } = await db.rpc(name, { ...creds, ...params });
-  if (error) throw new Error(error.message);
+  const { data, error } = await db.rpc(name, { p_token: session?.token, ...params });
+  if (error) {
+    if (/session expired or invalid/i.test(error.message)) {
+      exitApp();
+      show($("#login-alert"), "Your session expired. Please sign in again.");
+    }
+    throw new Error(error.message);
+  }
   return data;
 }
 
 async function signedUrls(paths) {
   const list = (paths || []).filter(Boolean);
   if (!list.length) return {};
-  const { data, error } = await db.storage.from("complaint-photo").createSignedUrls(list, 600 * 60);
-  if (error || !data) return {};
-  const map = {};
-  data.forEach((row, i) => {
-    if (row?.signedUrl) map[list[i]] = row.signedUrl;
-  });
-  return map;
+  // Admins have no Supabase auth user, so storage RLS would refuse them.
+  // serve_frontend.py verifies the session token and signs with the service key.
+  try {
+    const resp = await fetch("/admin-api/sign-photos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session?.token, paths: list }),
+    });
+    if (!resp.ok) return {};
+    return (await resp.json()).urls || {};
+  } catch {
+    return {};
+  }
 }
 
 /* ---------------------------------------------------------------- session */
 
-function saveSession(username, password) {
-  sessionStorage.setItem(SESSION_KEY, JSON.stringify({ username, password }));
+function saveSession(username, token) {
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify({ username, token }));
 }
 function loadSession() {
   try {
@@ -102,6 +113,7 @@ function enterApp(name) {
   showView("overview");
 }
 function exitApp() {
+  if (db && session?.token) db.rpc("admin_logout", { p_token: session.token }).then(() => {}, () => {});
   clearSession();
   session = null;
   $("#admin-app").hidden = true;
@@ -484,9 +496,11 @@ $("#admin-login-form").addEventListener("submit", async (e) => {
   try {
     const { data, error } = await db.rpc("admin_authenticate", { p_username: username, p_password: password });
     if (error) throw new Error(error.message);
-    if (!data?.length) throw new Error("Invalid username or password.");
-    session = { username: data[0].admin_name, password };
-    saveSession(session.username, session.password);
+    const row = data?.[0];
+    if (!row || row.error || !row.session_token) throw new Error(row?.error || "Invalid username or password.");
+    session = { username: row.admin_name, token: row.session_token };
+    saveSession(session.username, session.token);
+    $("#admin-password").value = "";
     enterApp(session.username);
   } catch (err) {
     show($("#login-alert"), err.message);
@@ -554,8 +568,16 @@ $("#add-admin-form").addEventListener("submit", async (e) => {
 
 (function boot() {
   const saved = loadSession();
-  if (saved?.username) {
-    session = saved;
-    enterApp(session.username);
+  if (!saved?.token || !db) {
+    clearSession();
+    return;
   }
+  db.rpc("admin_whoami", { p_token: saved.token }).then(({ data, error }) => {
+    if (error || !data?.length) {
+      clearSession();
+      return;
+    }
+    session = { username: data[0].admin_name, token: saved.token };
+    enterApp(session.username);
+  });
 })();

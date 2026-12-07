@@ -483,7 +483,8 @@ result.json ──► address (Nominatim) ──► ward (GeoJSON, optional) ─
 A separate, hidden console where a govt official can see **every citizen and every complaint** with full detail (photos, AI overlays, priority, ward/address, the drafted letter, filing state) and move cases between statuses.
 
 - **URL:** `http://localhost:8000/meisadmin` — the route is served by `serve_frontend.py` and is not linked anywhere in the citizen app.
-- **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). Passwords never ship to the browser, and the citizen anon key can read nothing on its own — every page of data goes through security-definer functions that verify the admin password first.
+- **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). A successful login returns a random 8-hour session token (only its SHA-256 hash is stored in `admin_sessions`); every other admin RPC takes that token, so the password is sent once and never kept in the browser. **5 wrong passwords lock the account for 15 minutes.** New admin passwords must be at least 10 characters.
+- **Photos:** admins have no Supabase auth user, so `serve_frontend.py` exposes `POST /admin-api/sign-photos`, which checks the token (`admin_whoami`) and signs photo URLs with `SUPABASE_SERVICE_ROLE_KEY` read from `backend/.env`. The service key never reaches the browser.
 - **Views:** Overview (citizens / complaints / open / high-priority stats + latest cases), All Complaints (search + status/priority/draft filters, click a row for the full detail panel), Citizens (accounts, sign-up/last sign-in, complaint counts, jump to their cases), Administrators (list + add a new admin — the new person then signs in on the same hidden URL).
 - **Set-up:** run `backend/supabase_schema.sql` (creates `admins` and the RPCs), then seed your first admin once in the SQL Editor:
 
@@ -500,7 +501,7 @@ on conflict (username) do update set password_hash = excluded.password_hash;
 - **Public key only in the browser.** `SUPABASE_ANON_KEY` goes to the frontend; the `service_role` key exists only in local `.env` files for the worker.
 - **RLS is on.** Users read/update **only their own** complaints; the worker uses the service-role key.
 - **Private photo bucket.** Photos are never listable — the app fetches short-lived signed URLs.
-- **Admin portal is a separate door.** Hidden route, dedicated `admins` table (bcrypt hashes), all reads via security-definer RPCs that verify the admin password per call; no admin data is reachable from the citizen session.
+- **Admin portal is a separate door.** Hidden route, dedicated `admins` table (bcrypt hashes), login lockout after 5 failed attempts, short-lived session tokens instead of resending the password, all reads via security-definer RPCs that verify the token; no admin data is reachable from the citizen session.
 - **Secrets are gitignored.** `.env`, `backend/.env`, `frontend/env.js` never enter git (see [`git_commit.md`](git_commit.md) for the full exclusion list and leak-check commands).
 - **Browser data is untrusted.** Location limits are re-checked server-side because GPS fields can be spoofed.
 - **Never commit keys.** If one ever lands in history, rotate it in the Supabase dashboard immediately.

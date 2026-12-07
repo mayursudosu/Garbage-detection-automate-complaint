@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import json
 import sys
+import urllib.error
+import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).parent
 FRONTEND_DIR = ROOT / "frontend"
 ENV_FILE = ROOT / ".env"
+BACKEND_ENV_FILE = ROOT / "backend" / ".env"
+SIGN_EXPIRES_SEC = 3600
+MAX_SIGN_PATHS = 200
 
 
 def load_dotenv(path: Path) -> dict[str, str]:
@@ -55,6 +60,74 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         super().do_GET()
+
+    def do_POST(self):
+        if self.path.split("?", 1)[0] != "/admin-api/sign-photos":
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 64_000:
+                return self._json(413, {"error": "Request too large."})
+            body = json.loads(self.rfile.read(length) or b"{}")
+            token = str(body.get("token") or "")
+            paths = [p for p in body.get("paths") or [] if isinstance(p, str) and p and ".." not in p]
+            if not token or len(paths) > MAX_SIGN_PATHS:
+                return self._json(400, {"error": "Bad request."})
+            env = {**load_dotenv(ENV_FILE), **load_dotenv(BACKEND_ENV_FILE)}
+            url = env.get("SUPABASE_URL", "").rstrip("/")
+            anon = env.get("SUPABASE_ANON_KEY", "")
+            service = env.get("SUPABASE_SERVICE_ROLE_KEY", "")
+            bucket = env.get("SUPABASE_STORAGE_BUCKET", "complaint-photo")
+            if not (url and anon and service):
+                return self._json(500, {"error": "Photo signing is not configured (need SUPABASE_SERVICE_ROLE_KEY in backend/.env)."})
+
+            # 1. Verify the admin session token (raises -> HTTP error if invalid/expired).
+            try:
+                _supabase_post(f"{url}/rest/v1/rpc/admin_whoami", anon, {"p_token": token})
+            except urllib.error.HTTPError:
+                return self._json(401, {"error": "Admin session expired or invalid."})
+            if not paths:
+                return self._json(200, {"urls": {}})
+
+            # 2. Sign with the service-role key, which never leaves this server.
+            signed = _supabase_post(
+                f"{url}/storage/v1/object/sign/{bucket}",
+                service,
+                {"expiresIn": SIGN_EXPIRES_SEC, "paths": paths},
+            )
+            urls = {
+                row["path"]: f"{url}/storage/v1{row['signedURL']}"
+                for row in signed or []
+                if row.get("signedURL") and row.get("path")
+            }
+            return self._json(200, {"urls": urls})
+        except (ValueError, urllib.error.URLError) as exc:
+            return self._json(502, {"error": f"Signing failed: {exc}"})
+
+    def _json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _supabase_post(url: str, key: str, payload: dict):
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read() or b"null")
 
 
 def main() -> None:
