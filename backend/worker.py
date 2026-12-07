@@ -150,6 +150,12 @@ def process_one_job(
             photo_paths = [job["photo_path"]]
         if not photo_paths:
             raise ValueError(f"Job {job_id} has no photo_path")
+        # The worker uses the service-role key (bypasses storage RLS), so only
+        # accept photos from the complaint owner's own folder.
+        owner_prefix = f"{job.get('user_id')}/"
+        foreign = [p for p in photo_paths if not str(p).startswith(owner_prefix) or ".." in str(p)]
+        if not job.get("user_id") or foreign:
+            raise ValueError(f"Job {job_id} references photos outside the owner's folder")
 
         job_dir = BACKEND_DIR / "outputs" / job_id
         local_photos = [

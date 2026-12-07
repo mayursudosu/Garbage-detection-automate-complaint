@@ -92,6 +92,102 @@ create policy "Users can update own complaints"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+-- 2b. Column guard for citizen writes.
+-- RLS above decides WHICH rows a citizen may touch; this trigger decides WHICH
+-- columns. Citizens (roles anon/authenticated) cannot set AI output, priority,
+-- processing state or photo paths outside their own folder. The worker
+-- (service_role) and the admin security-definer functions (run as the owner)
+-- are not affected.
+create or replace function public.guard_citizen_complaint_write()
+returns trigger
+language plpgsql
+as $$
+declare
+  p text;
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    -- Every photo must live in the caller's own storage folder.
+    if new.photo_path is not null and split_part(new.photo_path, '/', 1) <> auth.uid()::text then
+      raise exception 'photo_path must be inside your own folder';
+    end if;
+    if jsonb_typeof(coalesce(new.photo_paths, '[]'::jsonb)) <> 'array' then
+      raise exception 'photo_paths must be an array';
+    end if;
+    for p in select jsonb_array_elements_text(coalesce(new.photo_paths, '[]'::jsonb)) loop
+      if split_part(p, '/', 1) <> auth.uid()::text then
+        raise exception 'photo_paths must be inside your own folder';
+      end if;
+    end loop;
+
+    -- Server-owned fields always start from their defaults.
+    new.priority := 'not_rated';
+    new.status := 'ongoing';
+    new.processing_status := 'pending';
+    new.processing_started_at := null;
+    new.processing_attempts := 0;
+    new.processing_error := null;
+    new.garbage_detected := null;
+    new.reportable_garbage := null;
+    new.needs_review := false;
+    new.ai_result := null;
+    new.complaint_draft := null;
+    new.draft_status := 'none';
+    new.acknowledgment := null;
+    new.created_at := now();
+    return new;
+  end if;
+
+  -- UPDATE: everything except the citizen-editable fields is pinned to OLD.
+  new.id := old.id;
+  new.code := old.code;
+  new.user_id := old.user_id;
+  new.title := old.title;
+  new.lat := old.lat;
+  new.lon := old.lon;
+  new.accuracy_m := old.accuracy_m;
+  new.location := old.location;
+  new.photo_path := old.photo_path;
+  new.photo_paths := old.photo_paths;
+  new.priority := old.priority;
+  new.volume_band := old.volume_band;
+  new.browser_gps := old.browser_gps;
+  new.manual_pin := old.manual_pin;
+  new.processing_status := old.processing_status;
+  new.processing_started_at := old.processing_started_at;
+  new.processing_attempts := old.processing_attempts;
+  new.processing_error := old.processing_error;
+  new.garbage_detected := old.garbage_detected;
+  new.reportable_garbage := old.reportable_garbage;
+  new.needs_review := old.needs_review;
+  new.ai_result := old.ai_result;
+  new.created_at := old.created_at;
+
+  -- Citizens may only acknowledge: confirm cleaned (resolved) or reopen.
+  if new.status is distinct from old.status and new.status not in ('resolved', 'reopened') then
+    raise exception 'Citizens can only mark a complaint resolved or reopened';
+  end if;
+
+  -- Draft fields are editable only once the worker has produced a draft.
+  if old.complaint_draft is null then
+    new.complaint_draft := null;
+    new.draft_status := old.draft_status;
+  elsif new.draft_status = 'none' then
+    new.draft_status := old.draft_status;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_complaints_guard_citizen on public.complaints;
+create trigger trg_complaints_guard_citizen
+before insert or update on public.complaints
+for each row execute function public.guard_citizen_complaint_write();
+
 -- 3. Private Storage Bucket for complaint photos & AI overlays
 insert into storage.buckets (id, name, public)
 values ('complaint-photo', 'complaint-photo', false)

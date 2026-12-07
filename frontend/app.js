@@ -568,14 +568,14 @@ function createComplaintCard(c, compact = false) {
 
   const ackPrompt =
     c.status === "awaiting_ack"
-      ? `<div class="ack-banner"><strong>Cleanup check needed:</strong> ${c.authorityNote}</div>`
+      ? `<div class="ack-banner"><strong>Cleanup check needed:</strong> ${escapeHtml(c.authorityNote)}</div>`
       : c.status === "reopened" && c.acknowledgment?.note
-      ? `<div class="ack-banner"><strong>Your last check (${c.acknowledgment.at}):</strong> ${c.acknowledgment.note}</div>`
+      ? `<div class="ack-banner"><strong>Your last check (${escapeHtml(c.acknowledgment.at)}):</strong> ${escapeHtml(c.acknowledgment.note)}</div>`
       : "";
 
   card.innerHTML = `
     <div class="complaint-top">
-      <span class="complaint-id">${c.id}</span>
+      <span class="complaint-id">${escapeHtml(c.id)}</span>
       <div class="badge-group">
         <span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : `${c.priority} priority`}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
@@ -588,7 +588,7 @@ function createComplaintCard(c, compact = false) {
             ${photoUrls
               .map(
                 (url, i) =>
-                  `<img class="complaint-thumb${photoUrls.length > 1 ? " complaint-thumb-strip" : ""}" src="${url}" alt="Complaint photo ${i + 1} for ${c.id}" />`
+                  `<img class="complaint-thumb${photoUrls.length > 1 ? " complaint-thumb-strip" : ""}" src="${escapeHtml(url)}" alt="Complaint photo ${i + 1} for ${escapeHtml(c.id)}" />`
               )
               .join("")}
             ${
@@ -599,23 +599,23 @@ function createComplaintCard(c, compact = false) {
           </div>`
         : ""
     }
-    <h3 class="complaint-title">${c.title}</h3>
+    <h3 class="complaint-title">${escapeHtml(c.title)}</h3>
     <div class="complaint-meta">
-      <span><strong>Ward:</strong> ${c.ward}</span>
-      <span><strong>Location:</strong> ${c.address}</span>
+      <span><strong>Ward:</strong> ${escapeHtml(c.ward)}</span>
+      <span><strong>Location:</strong> ${escapeHtml(c.address)}</span>
       ${c.location?.source ? `<span><strong>Loc Source:</strong> ${locationSourceLabel(c.location.source)}${c.location.confirmed ? " (Confirmed)" : " (Needs Review)"}</span>` : ""}
-      ${compact ? "" : `<span><strong>Est. Volume:</strong> ${c.volumeBand}</span>`}
-      <span><strong>Reported:</strong> ${c.createdAt}</span>
+      ${compact ? "" : `<span><strong>Est. Volume:</strong> ${escapeHtml(c.volumeBand)}</span>`}
+      <span><strong>Reported:</strong> ${escapeHtml(c.createdAt)}</span>
     </div>
     ${ackPrompt}
     <div class="complaint-actions">
-      <button class="btn btn-ack btn-sm" data-ack="${c.id}" type="button">
+      <button class="btn btn-ack btn-sm" data-ack="${escapeHtml(c.id)}" type="button">
         Acknowledge Cleanup
       </button>
-      <button class="btn btn-outline btn-sm" data-focus="${c.id}" type="button">
+      <button class="btn btn-outline btn-sm" data-focus="${escapeHtml(c.id)}" type="button">
         Show on Map
       </button>
-      ${c.draft ? `<button class="btn btn-primary btn-sm" data-draft="${c.id}" type="button">${c.draftStatus === "draft" ? "Review Draft" : "View Draft"}</button>` : ""}
+      ${c.draft ? `<button class="btn btn-primary btn-sm" data-draft="${escapeHtml(c.id)}" type="button">${c.draftStatus === "draft" ? "Review Draft" : "View Draft"}</button>` : ""}
     </div>
   `;
 
@@ -643,12 +643,12 @@ function renderMapDetails(container) {
   const accText = item.accuracy_m != null ? ` (±${item.accuracy_m} m)` : "";
   container.innerHTML = `
     <div>
-      <strong>${item.id} · ${item.title}</strong>
-      <div class="muted">${item.address} (${item.ward}) · GPS: ${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}${accText}${srcText}</div>
+      <strong>${escapeHtml(item.id)} · ${escapeHtml(item.title)}</strong>
+      <div class="muted">${escapeHtml(item.address)} (${escapeHtml(item.ward)}) · GPS: ${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}${accText}${srcText}</div>
     </div>
     <div class="badge-group">
       <span class="badge badge-${item.status}">${statusLabel(item.status)}</span>
-      ${isOngoing ? `<button class="btn btn-ack btn-sm" data-map-ack="${item.id}" type="button">Acknowledge</button>` : ""}
+      ${isOngoing ? `<button class="btn btn-ack btn-sm" data-map-ack="${escapeHtml(item.id)}" type="button">Acknowledge</button>` : ""}
     </div>
   `;
 
@@ -800,11 +800,11 @@ function renderMapPageList() {
     btn.className = `picker-item${c.id === state.selectedId ? " active" : ""}`;
     btn.innerHTML = `
       <div class="complaint-top">
-        <span class="complaint-id">${c.id}</span>
+        <span class="complaint-id">${escapeHtml(c.id)}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
       </div>
-      <strong>${c.title}</strong>
-      <span>${c.ward} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}</span>
+      <strong>${escapeHtml(c.title)}</strong>
+      <span>${escapeHtml(c.ward)} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}</span>
     `;
     btn.addEventListener("click", () => selectComplaint(c.id, false));
     list.appendChild(btn);
@@ -1334,7 +1334,7 @@ function handlePickerSearchInput(e) {
         btn.type = "button";
         btn.className = "picker-suggestion-item";
         btn.setAttribute("role", "option");
-        btn.innerHTML = `<strong>${place.name}</strong><span>${place.subtitle}</span>`;
+        btn.innerHTML = `<strong>${escapeHtml(place.name)}</strong><span>${escapeHtml(place.subtitle)}</span>`;
         btn.addEventListener("click", () => selectSearchedPlace(place));
         list.appendChild(btn);
       });

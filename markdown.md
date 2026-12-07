@@ -35,6 +35,14 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Security fixes from the codebase review
+- **Changes**:
+  - **Column guard** (`backend/supabase_schema.sql`): new `guard_citizen_complaint_write` trigger. On insert, citizens' AI/priority/processing/draft fields are reset to defaults and every photo path must be inside their own `<uid>/` folder. On update, only `status` (to `resolved`/`reopened`), `acknowledgment`, `authority_note`, `address`, `ward`, `complaint_draft` and `draft_status` (once a draft exists) can change. The worker (service role) and admin RPCs are unaffected.
+  - **Worker** (`backend/worker.py`): refuses jobs whose photo paths are outside the complaint owner's folder, so the service-role key can't be used to read other users' photos.
+  - **XSS** (`frontend/app.js`): complaint cards, map details, the complaint picker and place-search results now pass title/address/ward/notes/place names through `escapeHtml()`.
+- **Needs a DB update:** re-run `backend/supabase_schema.sql` in the Supabase SQL Editor.
+- **Simple summary**: Citizens can no longer edit their own complaint's priority or AI result from the browser console, can't trick the AI worker into processing someone else's photo, and street names coming from the map search can't inject code into the page.
+
 ### 2026-12-07 — Admin Control Room (hidden govt portal for all users & complaints)
 - **Changes**:
   - **Hidden entry point** (`serve_frontend.py`): `/meisadmin` now serves `frontend/admin.html`. The route is not linked from the citizen app, and the page carries `noindex`.
