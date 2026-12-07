@@ -208,6 +208,9 @@ function mapRowToComplaint(row, urlMap = {}) {
     acknowledgment: row.acknowledgment || null,
     draft: row.complaint_draft || null,
     draftStatus: row.draft_status || "none",
+    duplicateOf: row.duplicate_of || null,
+    duplicateOfCode: row.duplicate_of_code || null,
+    duplicateDistanceM: row.duplicate_distance_m ?? null,
   };
 }
 

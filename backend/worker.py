@@ -24,6 +24,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from ai.detector import GarbageDetector  # noqa: E402
 from services.complaint_draft import build_complaint_draft  # noqa: E402
+from services.duplicates import find_duplicate  # noqa: E402
 from services.geocoding import WardLookup, load_ward_lookup_from_env, reverse_geocode  # noqa: E402
 from services.job_processor import JobProcessor  # noqa: E402
 from services.storage import StorageService  # noqa: E402
@@ -97,8 +98,47 @@ def lock_job(client: Any, job_id: str, attempts: int) -> bool:
     return len(rows) > 0
 
 
+def job_location(job: dict[str, Any], result: dict[str, Any]) -> tuple[float, float] | None:
+    loc = result.get("location") or {}
+    lat, lon = loc.get("lat"), loc.get("lon")
+    if lat is None or lon is None:
+        lat, lon = job.get("lat"), job.get("lon")
+    if lat is None or lon is None:
+        return None
+    return float(lat), float(lon)
+
+
+def check_duplicate(
+    client: Any, job: dict[str, Any], result: dict[str, Any], radius_m: float
+) -> dict[str, Any]:
+    """Link this complaint to an open one nearby, if any. Never raises."""
+    if not result.get("reportable_garbage") or radius_m <= 0:
+        return {}
+    point = job_location(job, result)
+    if point is None:
+        return {}
+    try:
+        match = find_duplicate(client, job, point[0], point[1], radius_m)
+    except Exception as exc:  # duplicate check must never fail the AI job
+        print(f"[worker] Duplicate check failed for job {job.get('id')}: {exc}")
+        return {}
+    if not match:
+        return {}
+    original, dist = match
+    print(f"[worker] Job {job.get('id')} duplicates {original.get('code')} ({dist:.0f} m away)")
+    return {
+        "duplicate_of": original["id"],
+        "duplicate_of_code": original.get("code"),
+        "duplicate_distance_m": round(dist, 1),
+        "authority_note": (
+            f"Already reported nearby as {original.get('code')} ({dist:.0f} m away). "
+            "Your report has been added to it; no separate complaint will be filed."
+        ),
+    }
+
+
 def enrich_and_draft(
-    job: dict[str, Any], result: dict[str, Any], ward_lookup: WardLookup | None
+    job: dict[str, Any], result: dict[str, Any], ward_lookup: WardLookup | None, make_draft: bool = True
 ) -> dict[str, Any]:
     """Look up address/ward and build the complaint draft. Never raises."""
     updates: dict[str, Any] = {}
@@ -123,7 +163,7 @@ def enrich_and_draft(
             updates["ward"] = f"Ward {w['number']} - {w['name']}" if w.get("number") is not None else w["name"]
         result["enrichment"] = {"address": address, "ward": ward_info}
 
-        draft = build_complaint_draft(result, job, address=address, ward_info=ward_info)
+        draft = build_complaint_draft(result, job, address=address, ward_info=ward_info) if make_draft else None
         if draft:
             updates["complaint_draft"] = draft
             updates["draft_status"] = "draft"
@@ -133,7 +173,11 @@ def enrich_and_draft(
 
 
 def process_one_job(
-    client: Any, processor: JobProcessor, storage: StorageService, ward_lookup: WardLookup | None = None
+    client: Any,
+    processor: JobProcessor,
+    storage: StorageService,
+    ward_lookup: WardLookup | None = None,
+    duplicate_radius_m: float = 0.0,
 ) -> bool:
     job = fetch_next_pending_job(client)
     if not job:
@@ -191,11 +235,14 @@ def process_one_job(
             storage.upload_artifact(local_mask, remote_mask, content_type="image/png")
             det["mask_remote_path"] = remote_mask
 
-        draft_updates = enrich_and_draft(job, result, ward_lookup)
+        duplicate_updates = check_duplicate(client, job, result, duplicate_radius_m)
+        # A duplicate gets address/ward but no draft: the original is the one to file.
+        draft_updates = enrich_and_draft(job, result, ward_lookup, make_draft=not duplicate_updates)
 
         client.table("complaints").update(
             {
                 **draft_updates,
+                **duplicate_updates,
                 "processing_status": "completed",
                 "garbage_detected": result["garbage_detected"],
                 "reportable_garbage": result["reportable_garbage"],
@@ -254,7 +301,7 @@ def main() -> None:
                 print(f"[worker] Stale-job check failed: {exc}")
             last_reclaim = time.monotonic()
         try:
-            did_work = process_one_job(client, processor, storage, ward_lookup)
+            did_work = process_one_job(client, processor, storage, ward_lookup, cfg.duplicate_radius_m)
         except Exception as exc:  # Supabase/network error while fetching or locking a job
             print(f"[worker] Poll failed: {exc}")
             did_work = False

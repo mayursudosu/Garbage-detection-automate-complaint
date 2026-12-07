@@ -579,6 +579,7 @@ function createComplaintCard(c, compact = false) {
       <div class="badge-group">
         <span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : `${c.priority} priority`}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
+        ${c.duplicateOf ? `<span class="badge badge-duplicate" title="Merged into an existing complaint">Already reported</span>` : ""}
         ${c.draft && c.draftStatus !== "none" ? `<span class="badge badge-draft-${c.draftStatus}">${c.draftStatus === "draft" ? "Draft ready" : c.draftStatus}</span>` : ""}
       </div>
     </div>
@@ -607,6 +608,13 @@ function createComplaintCard(c, compact = false) {
       ${compact ? "" : `<span><strong>Est. Volume:</strong> ${escapeHtml(c.volumeBand)}</span>`}
       <span><strong>Reported:</strong> ${escapeHtml(c.createdAt)}</span>
     </div>
+    ${
+      c.duplicateOf
+        ? `<div class="ack-banner duplicate-banner"><strong>Already reported:</strong> this spot is covered by complaint ${escapeHtml(c.duplicateOfCode || "")}${
+            c.duplicateDistanceM != null ? ` (${Math.round(c.duplicateDistanceM)} m away)` : ""
+          }. Your photos were added to it, so there is nothing new to file. It will be resolved together with that complaint.</div>`
+        : ""
+    }
     ${ackPrompt}
     <div class="complaint-actions">
       <button class="btn btn-ack btn-sm" data-ack="${escapeHtml(c.id)}" type="button">

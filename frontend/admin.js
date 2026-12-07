@@ -194,7 +194,7 @@ function renderStats(complaints, users) {
 function complaintRow(c) {
   return `
     <tr class="clickable" data-code="${esc(c.code)}">
-      <td class="code-cell">${esc(c.code)}</td>
+      <td class="code-cell">${esc(c.code)}${c.duplicate_of ? badge("duplicate", `dup of ${c.duplicate_of_code || "?"}`) : ""}</td>
       <td>${badge(c.priority, PRIORITY_LABEL[c.priority] || c.priority)}</td>
       <td>${badge(c.status, STATUS_LABEL[c.status] || c.status)}</td>
       <td>${badge(c.draft_status || "none", DRAFT_LABEL[c.draft_status] || c.draft_status || "none")}</td>
@@ -370,6 +370,24 @@ async function openDetail(code) {
       ["Photos", `${photos.length || 0} photo${photos.length === 1 ? "" : "s"}`],
       ["Draft", badge(c.draft_status || "none", DRAFT_LABEL[c.draft_status] || "none")],
       ["Needs review", c.needs_review ? "Yes — check manually" : "No"],
+      [
+        "Duplicate of",
+        c.duplicate_of
+          ? `<a href="#" class="link-cell" data-open-code="${esc(c.duplicate_of_code || "")}">${esc(c.duplicate_of_code || c.duplicate_of)}</a>${
+              c.duplicate_distance_m != null ? ` (${esc(Math.round(c.duplicate_distance_m))} m away)` : ""
+            }`
+          : "—",
+      ],
+      [
+        "Linked reports",
+        (() => {
+          const linked = allComplaints.filter((d) => d.duplicate_of === c.id);
+          return linked.length
+            ? linked.map((d) => `<a href="#" class="link-cell" data-open-code="${esc(d.code)}">${esc(d.code)}</a>`).join(", ") +
+                " · status changes apply to these too"
+            : "—";
+        })(),
+      ],
       ["Submitted", esc(fmtDate(c.created_at))],
       ["Last update", esc(fmtDate(c.updated_at))],
     ];
@@ -518,6 +536,13 @@ document.querySelectorAll("[data-goto]").forEach((b) =>
   b.addEventListener("click", () => showView(b.dataset.goto))
 );
 $("#admin-signout").addEventListener("click", exitApp);
+// Links between a duplicate and its original inside the detail panel
+$("#detail-body").addEventListener("click", (e) => {
+  const link = e.target.closest("[data-open-code]");
+  if (!link) return;
+  e.preventDefault();
+  if (link.dataset.openCode) openDetail(link.dataset.openCode);
+});
 $("#detail-close").addEventListener("click", () => ($("#detail-modal").hidden = true));
 $("#detail-modal").addEventListener("click", (e) => {
   if (e.target.id === "detail-modal") $("#detail-modal").hidden = true;

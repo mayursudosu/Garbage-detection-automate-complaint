@@ -297,6 +297,7 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-secret-key
 WORKER_POLL_INTERVAL_SEC=1
 WORKER_STALE_JOB_TIMEOUT_SEC=600     # 'processing' jobs older than this are re-queued (worker crashed)
 WORKER_MAX_JOB_ATTEMPTS=3            # after this many tries a stuck job is marked 'failed'
+DUPLICATE_RADIUS_M=40                # merge reports within this many metres of an open complaint (0 = off)
 SUPABASE_STORAGE_BUCKET=complaint-photo
 NOMINATIM_USER_AGENT=CleanStreet-worker/1.0   # identify your app to OpenStreetMap
 WARD_GEOJSON_PATH=                   # optional ward boundaries file; empty = skip ward lookup
@@ -338,6 +339,10 @@ The worker: polls for `pending` jobs → locks one → downloads *every* photo (
 > **Don't use `--once` for real use** — it processes at most one job and exits. It's a debug flag only.
 
 If the worker crashes or is killed mid-job, the next run puts that job back in the queue after `WORKER_STALE_JOB_TIMEOUT_SEC` (it checks on startup and every minute). A job that has already been tried `WORKER_MAX_JOB_ATTEMPTS` times is marked `failed` instead, so a photo that keeps crashing the worker can't loop forever.
+
+### Duplicate reports
+
+When the AI confirms garbage, the worker looks for an **open, confirmed complaint from any citizen within `DUPLICATE_RADIUS_M` (default 40 m)** that was filed earlier. If it finds one, the new report is linked to it (`duplicate_of`, `duplicate_of_code`, `duplicate_distance_m`), gets its address/ward but **no complaint draft** (the original is the one that gets filed), and the citizen sees an "Already reported" badge with the original's code. In the admin portal, duplicates are tagged in the table, the detail panel links both ways, and **changing the original's status also updates every linked report**. Matching logic lives in `backend/services/duplicates.py` and is tested in `backend/tests/test_duplicates.py`.
 
 Refresh the web app → your complaint now shows its AI priority, mask overlay, and colored map dot.
 
@@ -537,7 +542,7 @@ on conflict (username) do update set password_hash = excluded.password_hash;
 | 0. Prove detection | ✅ Done | SAM 3 eval pipeline, TACO benchmark, 88 % recall |
 | 1. Capture & location | ✅ Done | Live camera, GPS at capture, EXIF/manual fallback |
 | 2. Detection, priority & map | ✅ Done | Worker, mask-only priority, red dots, review flags |
-| 3. Complaints | 🔄 Mostly done | Address + ward lookup, template draft, review/approve, PDF + assisted filing; duplicates and real ward boundaries pending |
+| 3. Complaints | 🔄 Mostly done | Address + ward lookup, template draft, review/approve, PDF + assisted filing, duplicate merging (40 m); real ward boundaries pending |
 | 4. Video | ⬜ Planned | Frame capture ~1/s, location per frame, event grouping |
 | 5. Pilot | ⬜ Planned | One city/ward, blurring, privacy notice, free-limit monitoring |
 

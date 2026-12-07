@@ -1708,3 +1708,7 @@ tr:last-child td {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Duplicate complaints (merged into an existing open complaint) */
+.badge-duplicate { background: #ECEEEB; color: var(--forest); border: 1px dashed var(--sand); }
+.duplicate-banner { background: #F1F5EE; }

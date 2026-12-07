@@ -31,6 +31,7 @@ class SupabaseWorkerConfig:
     poll_interval_sec: int
     stale_job_timeout_sec: int = 600
     max_job_attempts: int = 3
+    duplicate_radius_m: float = 40.0
 
     @property
     def is_configured(self) -> bool:
@@ -54,6 +55,8 @@ def load_worker_config() -> SupabaseWorkerConfig:
         poll_interval_sec=int(os.environ.get("WORKER_POLL_INTERVAL_SEC", "5")),
         stale_job_timeout_sec=int(os.environ.get("WORKER_STALE_JOB_TIMEOUT_SEC", "600")),
         max_job_attempts=int(os.environ.get("WORKER_MAX_JOB_ATTEMPTS", "3")),
+        # 0 disables duplicate detection
+        duplicate_radius_m=float(os.environ.get("DUPLICATE_RADIUS_M", "40")),
     )
 
 

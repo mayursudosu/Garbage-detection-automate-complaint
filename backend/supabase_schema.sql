@@ -59,6 +59,14 @@ alter table public.complaints add column if not exists complaint_draft jsonb;
 alter table public.complaints add column if not exists draft_status text not null default 'none'
   check (draft_status in ('none', 'draft', 'approved', 'filed'));
 
+-- Duplicate detection: a report near an open complaint is linked to it
+alter table public.complaints add column if not exists duplicate_of uuid references public.complaints(id) on delete set null;
+alter table public.complaints add column if not exists duplicate_of_code text;
+alter table public.complaints add column if not exists duplicate_distance_m double precision;
+create index if not exists idx_complaints_duplicate_of on public.complaints (duplicate_of);
+create index if not exists idx_complaints_open_lat_lon on public.complaints (lat, lon)
+  where duplicate_of is null and status in ('ongoing', 'awaiting_ack', 'reopened');
+
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()
 returns trigger as $$
@@ -137,6 +145,9 @@ begin
     new.complaint_draft := null;
     new.draft_status := 'none';
     new.acknowledgment := null;
+    new.duplicate_of := null;
+    new.duplicate_of_code := null;
+    new.duplicate_distance_m := null;
     new.created_at := now();
     return new;
   end if;
@@ -164,6 +175,9 @@ begin
   new.reportable_garbage := old.reportable_garbage;
   new.needs_review := old.needs_review;
   new.ai_result := old.ai_result;
+  new.duplicate_of := old.duplicate_of;
+  new.duplicate_of_code := old.duplicate_of_code;
+  new.duplicate_distance_m := old.duplicate_distance_m;
   new.created_at := old.created_at;
 
   -- Citizens may only acknowledge: confirm cleaned (resolved) or reopen.
@@ -460,7 +474,15 @@ begin
   set status = p_new_status,
       authority_note = coalesce(p_authority_note, authority_note)
   where code = p_code;
-  return found;
+  if not found then
+    return false;
+  end if;
+  -- Duplicates follow their original (e.g. resolving the original resolves every linked report).
+  update public.complaints d
+  set status = p_new_status,
+      authority_note = coalesce(p_authority_note, 'Updated together with ' || p_code || '.')
+  where d.duplicate_of = (select o.id from public.complaints o where o.code = p_code);
+  return true;
 end;
 $$;
 

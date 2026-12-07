@@ -35,6 +35,17 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Duplicate complaint detection
+- **Changes**:
+  - **Matching** (`backend/services/duplicates.py`, new): after the AI step, a reportable complaint is compared with earlier open, processed, non-duplicate complaints from any user within `DUPLICATE_RADIUS_M` (default 40 m; bounding-box query + haversine). The oldest match becomes the original.
+  - **Worker** (`backend/worker.py`, `services/supabase_client.py`, `.env.example`): stores `duplicate_of` / `duplicate_of_code` / `duplicate_distance_m`, writes an explanatory authority note, still adds address/ward, but skips the complaint draft. A failed check never fails the job.
+  - **Schema**: the three new columns + indexes; the citizen guard trigger keeps them server-only; `admin_set_status` now applies the same status to every report linked to the complaint it changes.
+  - **Citizen app**: "Already reported" badge and a banner naming the original complaint and distance.
+  - **Admin portal**: "dup of …" tag in the complaint tables; detail panel shows "Duplicate of" and "Linked reports" with clickable codes.
+  - **Tests**: `backend/tests/test_duplicates.py` (distance, radius, oldest-root choice, skipping resolved/duplicate/self) — all pass.
+- **Needs a DB update:** re-run `backend/supabase_schema.sql`, then restart the worker.
+- **Simple summary**: If someone reports a garbage pile that is already reported (within 40 m and still open), the app no longer files a second complaint. It tells the citizen "already reported as CS-…", shows officials which reports belong together, and closing the original closes all of them.
+
 ### 2026-12-07 — Private AI results, local-only dev server, sturdier worker
 - **Changes**:
   - **Storage policy** (`backend/supabase_schema.sql`): `results/<complaint id>/...` overlays and masks are now readable only by the owner of that complaint (previously any signed-in user could read every result).
