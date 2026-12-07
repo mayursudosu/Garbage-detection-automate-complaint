@@ -371,6 +371,21 @@ async function openDetail(code) {
       ["Draft", badge(c.draft_status || "none", DRAFT_LABEL[c.draft_status] || "none")],
       ["Needs review", c.needs_review ? "Yes — check manually" : "No"],
       [
+        "Auto e-mail",
+        (() => {
+          const st = c.email_status || "none";
+          if (st === "sent")
+            return `${badge("resolved", c.email_test_mode ? "Test sent" : "Sent")} to ${esc(c.email_to)}${
+              c.email_test_mode ? ` (intended: ${esc(c.email_intended_to || "—")})` : ""
+            } · ${esc(fmtDate(c.email_sent_at))}`;
+          if (st === "failed" || st === "skipped")
+            return `${badge("high", st)} ${esc(c.email_error || "")}`;
+          if (st === "queued" || st === "sending")
+            return `${badge("ongoing", st)}${c.email_attempts ? ` · attempt ${esc(c.email_attempts)}` : ""}`;
+          return "—";
+        })(),
+      ],
+      [
         "Duplicate of",
         c.duplicate_of
           ? `<a href="#" class="link-cell" data-open-code="${esc(c.duplicate_of_code || "")}">${esc(c.duplicate_of_code || c.duplicate_of)}</a>${

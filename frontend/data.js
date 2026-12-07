@@ -211,6 +211,14 @@ function mapRowToComplaint(row, urlMap = {}) {
     duplicateOf: row.duplicate_of || null,
     duplicateOfCode: row.duplicate_of_code || null,
     duplicateDistanceM: row.duplicate_distance_m ?? null,
+    email: {
+      status: row.email_status || "none",
+      to: row.email_to || null,
+      intendedTo: row.email_intended_to || null,
+      sentAt: row.email_sent_at ? formatIsoToDisplay(row.email_sent_at) : null,
+      testMode: Boolean(row.email_test_mode),
+      error: row.email_error || null,
+    },
   };
 }
 

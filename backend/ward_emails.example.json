@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to backend/ward_emails.json and fill in real addresses. Keys can be ward numbers or ward names (case-insensitive). 'default' is used when no ward matches. Verify every address before turning MAIL_TEST_MODE off.",
+  "default": "swm-central@example.gov.in",
+  "wards": {
+    "80": "ward80-health@example.gov.in",
+    "Indiranagar": "ward80-health@example.gov.in",
+    "112": "ward112-health@example.gov.in"
+  }
+}

@@ -40,6 +40,12 @@ class StorageService:
         local_path.write_bytes(data)
         return local_path
 
+    def download_bytes(self, remote_path: str) -> bytes:
+        """Download any object from the bucket (used for e-mail attachments)."""
+        if self.client is None:
+            raise RuntimeError("Supabase client is required to download from Storage.")
+        return self.client.storage.from_(self.bucket).download(remote_path)
+
     def upload_artifact(self, local_path: Path, remote_path: str, content_type: str = "image/png") -> str:
         if self.client is None:
             return str(local_path)

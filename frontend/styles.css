@@ -1712,3 +1712,16 @@ tr:last-child td {
 /* Duplicate complaints (merged into an existing open complaint) */
 .badge-duplicate { background: #ECEEEB; color: var(--forest); border: 1px dashed var(--sand); }
 .duplicate-banner { background: #F1F5EE; }
+
+/* Automatic e-mail status */
+.badge-email-sent { background: var(--sage-soft); color: var(--forest); }
+.draft-email-status {
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  font-size: 0.82rem;
+  margin-bottom: 10px;
+  background: #F1F5EE;
+  color: var(--forest);
+}
+.draft-email-status.email-failed,
+.draft-email-status.email-skipped { background: var(--warn-bg); color: var(--warn); }

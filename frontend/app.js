@@ -206,6 +206,28 @@ const DRAFT_STATUS_LABEL = {
   filed: "Filed",
 };
 
+// One line describing the automatic e-mail to the authority.
+function emailStatusText(c) {
+  const e = c.email || { status: "none" };
+  switch (e.status) {
+    case "queued":
+    case "sending":
+      return "Queued: it will be e-mailed to the ward office automatically in a moment.";
+    case "sent":
+      return e.testMode
+        ? `Test e-mail sent ${e.sentAt || ""} (test mode, not sent to the authority; would go to ${e.intendedTo || "the ward office"}).`
+        : `E-mailed to ${e.to} on ${e.sentAt}.`;
+    case "failed":
+      return `Automatic e-mail failed: ${e.error || "unknown error"}. Approve again to retry, or file it manually below.`;
+    case "skipped":
+      return `Not e-mailed: ${e.error || "no authority address is configured for this ward"}. File it manually below.`;
+    default:
+      return c.draftStatus === "draft"
+        ? "This draft was flagged for review. It will be e-mailed to the ward office once you approve it."
+        : "";
+  }
+}
+
 function draftWardDefault(c) {
   if (c.draft?.edited?.ward) return c.draft.edited.ward;
   if (c.ward && c.ward !== "Pending Ward Lookup") return c.ward;
@@ -245,9 +267,16 @@ async function openDraftModal(id) {
   badge.className = `badge badge-draft-${status}`;
   badge.textContent = DRAFT_STATUS_LABEL[status] || status;
   $("#draft-meta").textContent =
-    status === "filed" && d.filing?.reference
+    status === "filed" && d.filing?.channel === "auto-email"
+      ? `E-mailed to ${d.filing.to}`
+      : status === "filed" && d.filing?.reference
       ? `Portal ref: ${d.filing.reference}`
       : `Priority: ${c.priority}`;
+  const emailLine = $("#draft-email-status");
+  const emailText = c.duplicateOf ? "" : emailStatusText(c);
+  emailLine.textContent = emailText;
+  emailLine.hidden = !emailText;
+  emailLine.className = `draft-email-status email-${c.email?.status || "none"}`;
 
   const reasons = $("#draft-review-reasons");
   reasons.replaceChildren();
@@ -394,7 +423,7 @@ async function saveDraft(action) {
   if (!authState.session?.user) saveComplaints(state.complaints);
 
   const msg = {
-    approve: `${c.id} approved. File it on the portal, then add the reference number.`,
+    approve: `${c.id} approved. It will be e-mailed to the ward office automatically (or file it on the portal yourself).`,
     filed: `${c.id} marked as filed.`,
   }[action] ||
     (current === "approved" && nextStatus === "draft"
@@ -580,6 +609,7 @@ function createComplaintCard(c, compact = false) {
         <span class="badge badge-${c.priority}">${c.priority === "not_rated" ? "Needs Review" : `${c.priority} priority`}</span>
         <span class="badge badge-${c.status}">${statusLabel(c.status)}</span>
         ${c.duplicateOf ? `<span class="badge badge-duplicate" title="Merged into an existing complaint">Already reported</span>` : ""}
+        ${c.email?.status === "sent" ? `<span class="badge badge-email-sent">${c.email.testMode ? "Test e-mail sent" : "E-mailed"}</span>` : ""}
         ${c.draft && c.draftStatus !== "none" ? `<span class="badge badge-draft-${c.draftStatus}">${c.draftStatus === "draft" ? "Draft ready" : c.draftStatus}</span>` : ""}
       </div>
     </div>

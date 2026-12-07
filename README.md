@@ -419,7 +419,7 @@ Output (printed + saved to `backend/outputs/my_test/`):
 
 ## Automated Tests
 
-The backend has a `pytest` suite in `backend/tests/` (92 tests, under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
+The backend has a `pytest` suite in `backend/tests/` (116 tests, under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
 
 ```bash
 pip install -r backend/requirements-test.txt   # pytest, numpy, pillow, requests
@@ -436,6 +436,7 @@ python3 -m pytest                              # run from the project root
 | `test_job_processor.py` | full pipeline with a fake detector: masks/overlay/result.json, multi-photo aggregation, downscaling |
 | `test_worker.py` | job locking, stale-job reclaim, foreign photo paths rejected, failure handling, duplicate linking |
 | `test_duplicates.py` | distance, radius, choosing the oldest open original |
+| `test_mailer.py` | test-mode redirect, ward → e-mail matching, message/attachments, SMTP calls, queue claiming, retries, filing on live send |
 
 ---
 
@@ -502,6 +503,18 @@ result.json ──► address (Nominatim) ──► ward (GeoJSON, optional) ─
 - **Assisted filing only.** Portals open in a new tab with the text already copied; government portals use captcha/OTP and are not automated. Filing destinations live in `FILING_CHANNELS` in `frontend/config.js` — **check the URLs before a demo**, BBMP/GBA links change often.
 - **Ward lookup** needs a ward-boundary GeoJSON (Polygon/MultiPolygon) set in `WARD_GEOJSON_PATH`. Without it, drafts use the address only.
 - **Privacy:** reverse geocoding sends each complaint's coordinates to OpenStreetMap's public Nominatim server (max 1 request/second).
+
+### Automatic e-mail to the authority
+
+The worker can e-mail each complaint to the responsible ward office over SMTP (e.g. Gmail with an app password), with the photos and the AI overlay attached.
+
+- **When:** a draft with **no review flags** is queued straight away (`email_status = 'queued'`). A **flagged** draft is queued only when the citizen **approves** it — this is enforced by the database trigger, not the browser. Editing an approved draft (which un-approves it) or marking it filed manually removes it from the queue. **Duplicates are never e-mailed.**
+- **Who:** `WARD_EMAILS_PATH` points to a JSON map of ward number/name → officer e-mail (copy `backend/ward_emails.example.json`), matched on the draft's ward number, then ward name, then the (citizen-editable) ward text; `DEFAULT_AUTHORITY_EMAIL` is the fallback. With no match the complaint is marked `skipped` and the citizen is told to file manually.
+- **Test mode is ON by default** (`MAIL_TEST_MODE=true`): every e-mail goes to `MAIL_TEST_RECIPIENT`, the subject starts with `[TEST]`, the body says who it would have gone to, and the complaint is **not** marked filed. Set `MAIL_TEST_MODE=false` only after checking every address in the ward map.
+- **Live mode:** a sent e-mail marks the draft `filed` (channel `auto-email`, recipient and Message-ID recorded).
+- **Reliability:** failed sends retry with a growing delay (`MAIL_RETRY_DELAY_SEC` × attempt) up to `MAIL_MAX_ATTEMPTS`, then show as `failed`; approving again re-queues it. Attachments are capped at `MAIL_MAX_ATTACHMENT_MB`. An e-mail stuck in `sending` after a crash is re-queued by the stale-job check.
+- **Where it shows:** the citizen's draft panel and card ("E-mailed" / "Test e-mail sent" / why it wasn't sent) and the admin detail panel ("Auto e-mail" row).
+- **Set-up:** add the `SMTP_*` / `MAIL_*` settings from `backend/.env.example` to `backend/.env`, re-run `backend/supabase_schema.sql`, restart the worker. It logs `Auto e-mail enabled … [TEST MODE -> …]` or why it is disabled.
 
 ---
 

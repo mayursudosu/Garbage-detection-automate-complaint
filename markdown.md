@@ -35,6 +35,18 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Automatic e-mail of complaint drafts to the authority
+- **Changes**:
+  - **Mailer** (`backend/services/mailer.py`, new): SMTP sender (STARTTLS on 587, SSL on 465, e.g. Gmail app password), ward → officer e-mail directory (`WARD_EMAILS_PATH` JSON + `DEFAULT_AUTHORITY_EMAIL`), message builder that attaches the photos and AI overlay under a size cap. **Test mode on by default**: everything goes to `MAIL_TEST_RECIPIENT` with a `[TEST]` subject.
+  - **Worker**: clean drafts (no review flags) are queued for e-mail on creation; a send loop claims queued rows, sends, retries with back-off, marks `sent` / `failed` / `skipped`, and in live mode marks the draft `filed` (channel `auto-email`). Stuck `sending` rows are re-queued by the stale-job check.
+  - **Schema**: `email_status` + recipient/sent-at/Message-ID/test-mode/error/attempt/next-attempt columns. The citizen guard trigger keeps them server-only, **queues a flagged draft when the citizen approves it**, and removes it from the queue when an approved draft is edited or filed manually. Duplicates are never queued.
+  - **Citizen app**: e-mail status line in the draft panel, "E-mailed" / "Test e-mail sent" badge on the card, updated approve message.
+  - **Admin portal**: "Auto e-mail" row in the complaint detail.
+  - **Config/docs**: mail settings in `backend/.env.example`, `backend/ward_emails.example.json`, README section.
+  - **Tests**: `backend/tests/test_mailer.py` (24 tests) — suite now `116 passed`.
+- **Needs:** re-run `backend/supabase_schema.sql`; add SMTP settings to `backend/.env`; restart the worker.
+- **Simple summary**: When the AI's complaint letter needs no corrections, the worker now e-mails it, with the photos, to the ward office on its own. If the letter was flagged for checking, it is e-mailed once the citizen approves it. While testing, every e-mail goes to your own inbox instead of real officials, until you switch test mode off.
+
 ### 2026-12-07 — Automated backend tests
 - **Changes**:
   - **Test suite** (`backend/tests/`): 92 `pytest` tests across priority bands, mask size, reportability rules, location resolution (incl. real EXIF GPS written by Pillow), complaint drafts, ward lookup and Nominatim handling, the full job pipeline, and the worker (locking, stale-job reclaim, owner-folder check, failure handling, duplicates).

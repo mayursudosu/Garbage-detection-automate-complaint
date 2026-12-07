@@ -42,11 +42,14 @@ def test_lock_job_only_if_still_pending():
 def test_reclaim_stale_jobs_fails_exhausted_and_requeues_rest():
     client = FakeSupabase()
     worker.reclaim_stale_jobs(client, timeout_sec=600, max_attempts=3)
-    failed, requeued = client.updates()
+    failed, requeued, emails = client.updates()
     assert failed.payload["processing_status"] == "failed"
     assert failed.filter_value("gte", "processing_attempts") == 3
     assert requeued.payload == {"processing_status": "pending"}
     assert requeued.filter_value("lt", "processing_attempts") == 3
+    # e-mails stuck in 'sending' by a crashed worker go back to the queue
+    assert emails.payload == {"email_status": "queued"}
+    assert emails.filter_value("eq", "email_status") == "sending"
 
 
 # ---------------------------------------------------------------- duplicates

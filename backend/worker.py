@@ -27,6 +27,7 @@ from services.complaint_draft import build_complaint_draft  # noqa: E402
 from services.duplicates import find_duplicate  # noqa: E402
 from services.geocoding import WardLookup, load_ward_lookup_from_env, reverse_geocode  # noqa: E402
 from services.job_processor import JobProcessor  # noqa: E402
+from services.mailer import Mailer, NoRecipientError  # noqa: E402
 from services.storage import StorageService  # noqa: E402
 from services.supabase_client import create_supabase_client, load_worker_config  # noqa: E402
 
@@ -75,6 +76,10 @@ def reclaim_stale_jobs(client: Any, timeout_sec: int, max_attempts: int) -> None
         .lt("processing_attempts", max_attempts)
         .execute()
     )
+    # E-mails left in 'sending' by a crashed worker go back to the queue.
+    client.table("complaints").update({"email_status": "queued"}).eq("email_status", "sending").lt(
+        "updated_at", cutoff
+    ).execute()
     for label, resp in (("Re-queued", requeued), ("Failed", failed)):
         for row in getattr(resp, "data", None) or []:
             print(f"[worker] {label} stale job {row.get('id')}")
@@ -167,6 +172,10 @@ def enrich_and_draft(
         if draft:
             updates["complaint_draft"] = draft
             updates["draft_status"] = "draft"
+            # Clean drafts are e-mailed automatically; flagged ones wait for the
+            # citizen's approval (the DB trigger queues them on approve).
+            if not draft.get("needs_review"):
+                updates["email_status"] = "queued"
     except Exception as exc:  # enrichment must never fail the AI job
         print(f"[worker] Draft/enrichment failed for job {job.get('id')}: {exc}")
     return updates
@@ -272,6 +281,93 @@ def process_one_job(
         return True
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def send_queued_emails(client: Any, mailer: Mailer, storage: StorageService, limit: int = 5) -> int:
+    """Send up to ``limit`` queued complaint e-mails. Returns how many were attempted."""
+    resp = (
+        client.table("complaints")
+        .select("*")
+        .eq("email_status", "queued")
+        .is_("duplicate_of", "null")
+        .order("updated_at", desc=False)
+        .limit(limit * 4)
+        .execute()
+    )
+    now = _utc_now()
+    due = [
+        r
+        for r in (getattr(resp, "data", None) or [])
+        if not r.get("email_next_attempt_at")
+        or datetime.fromisoformat(str(r["email_next_attempt_at"]).replace("Z", "+00:00")) <= now
+    ][:limit]
+
+    attempted = 0
+    for row in due:
+        attempts = int(row.get("email_attempts") or 0) + 1
+        claimed = (
+            client.table("complaints")
+            .update({"email_status": "sending", "email_attempts": attempts})
+            .eq("id", row["id"])
+            .eq("email_status", "queued")
+            .execute()
+        )
+        if not (getattr(claimed, "data", None) or []):
+            continue  # someone else took it, or the citizen un-approved it
+        attempted += 1
+        code = row.get("code") or row["id"]
+        try:
+            result = mailer.send_complaint(row, storage)
+        except NoRecipientError as exc:
+            print(f"[mail] {code}: {exc}")
+            client.table("complaints").update(
+                {"email_status": "skipped", "email_error": str(exc)[:500]}
+            ).eq("id", row["id"]).execute()
+            continue
+        except Exception as exc:
+            final = attempts >= mailer.cfg.max_attempts
+            delay = mailer.cfg.retry_delay_sec * attempts
+            print(f"[mail] {code}: send failed (attempt {attempts}): {exc}")
+            client.table("complaints").update(
+                {
+                    "email_status": "failed" if final else "queued",
+                    "email_error": str(exc)[:500],
+                    "email_next_attempt_at": None if final else (now + timedelta(seconds=delay)).isoformat(),
+                }
+            ).eq("id", row["id"]).execute()
+            continue
+
+        sent_at = _utc_now().isoformat()
+        update: dict[str, Any] = {
+            "email_status": "sent",
+            "email_to": result.to,
+            "email_intended_to": result.intended_to,
+            "email_sent_at": sent_at,
+            "email_message_id": result.message_id,
+            "email_test_mode": result.test_mode,
+            "email_error": None,
+            "email_next_attempt_at": None,
+        }
+        if not result.test_mode:
+            # A real e-mail to the authority counts as filing the complaint.
+            draft = dict(row.get("complaint_draft") or {})
+            draft["filing"] = {
+                "reference": result.message_id,
+                "channel": "auto-email",
+                "to": result.to,
+                "at": sent_at,
+                "opened_channels": draft.get("opened_channels") or [],
+            }
+            update["complaint_draft"] = draft
+            update["draft_status"] = "filed"
+        client.table("complaints").update(update).eq("id", row["id"]).execute()
+        mode = "TEST e-mail" if result.test_mode else "E-mail"
+        print(f"[mail] {code}: {mode} sent to {result.to} ({result.matched_by}, {result.attachment_count} attachments)")
+    return attempted
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="CleanStreet Supabase AI worker.")
     parser.add_argument("--once", action="store_true", help="Process at most one pending job and exit.")
@@ -289,6 +385,15 @@ def main() -> None:
     detector = GarbageDetector(use_cpu=args.cpu)
     processor = JobProcessor(detector=detector, storage=storage, outputs_dir=BACKEND_DIR / "outputs")
     ward_lookup = load_ward_lookup_from_env()
+    mailer = Mailer.from_env()
+    if mailer:
+        mode = f"TEST MODE -> {mailer.cfg.test_recipient}" if mailer.cfg.test_mode else "LIVE (real authorities)"
+        print(f"[worker] Auto e-mail enabled via {mailer.cfg.smtp_host} [{mode}]")
+    else:
+        from services.mailer import MailConfig
+
+        problems = MailConfig.from_env().problems()
+        print(f"[worker] Auto e-mail disabled ({'; '.join(problems)}). Queued e-mails will wait.")
     print(f"[worker] Ready. Polling every {cfg.poll_interval_sec}s...")
 
     last_reclaim = 0.0
@@ -305,6 +410,11 @@ def main() -> None:
         except Exception as exc:  # Supabase/network error while fetching or locking a job
             print(f"[worker] Poll failed: {exc}")
             did_work = False
+        if mailer:
+            try:
+                did_work = send_queued_emails(client, mailer, storage) > 0 or did_work
+            except Exception as exc:
+                print(f"[worker] E-mail sending failed: {exc}")
         if args.once:
             break
         if not did_work:

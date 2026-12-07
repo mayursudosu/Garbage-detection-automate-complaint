@@ -67,6 +67,22 @@ create index if not exists idx_complaints_duplicate_of on public.complaints (dup
 create index if not exists idx_complaints_open_lat_lon on public.complaints (lat, lon)
   where duplicate_of is null and status in ('ongoing', 'awaiting_ack', 'reopened');
 
+-- Automatic e-mail to the authority (sent by the worker over SMTP)
+alter table public.complaints add column if not exists email_status text not null default 'none';
+alter table public.complaints drop constraint if exists complaints_email_status_check;
+alter table public.complaints add constraint complaints_email_status_check
+  check (email_status in ('none', 'queued', 'sending', 'sent', 'failed', 'skipped'));
+alter table public.complaints add column if not exists email_to text;
+alter table public.complaints add column if not exists email_intended_to text;
+alter table public.complaints add column if not exists email_sent_at timestamptz;
+alter table public.complaints add column if not exists email_message_id text;
+alter table public.complaints add column if not exists email_test_mode boolean;
+alter table public.complaints add column if not exists email_error text;
+alter table public.complaints add column if not exists email_attempts integer not null default 0;
+alter table public.complaints add column if not exists email_next_attempt_at timestamptz;
+create index if not exists idx_complaints_email_queue on public.complaints (email_status, updated_at)
+  where email_status in ('queued', 'sending');
+
 -- Auto-update updated_at timestamp
 create or replace function public.set_updated_at()
 returns trigger as $$
@@ -148,6 +164,15 @@ begin
     new.duplicate_of := null;
     new.duplicate_of_code := null;
     new.duplicate_distance_m := null;
+    new.email_status := 'none';
+    new.email_to := null;
+    new.email_intended_to := null;
+    new.email_sent_at := null;
+    new.email_message_id := null;
+    new.email_test_mode := null;
+    new.email_error := null;
+    new.email_attempts := 0;
+    new.email_next_attempt_at := null;
     new.created_at := now();
     return new;
   end if;
@@ -178,6 +203,15 @@ begin
   new.duplicate_of := old.duplicate_of;
   new.duplicate_of_code := old.duplicate_of_code;
   new.duplicate_distance_m := old.duplicate_distance_m;
+  new.email_status := old.email_status;
+  new.email_to := old.email_to;
+  new.email_intended_to := old.email_intended_to;
+  new.email_sent_at := old.email_sent_at;
+  new.email_message_id := old.email_message_id;
+  new.email_test_mode := old.email_test_mode;
+  new.email_error := old.email_error;
+  new.email_attempts := old.email_attempts;
+  new.email_next_attempt_at := old.email_next_attempt_at;
   new.created_at := old.created_at;
 
   -- Citizens may only acknowledge: confirm cleaned (resolved) or reopen.
@@ -191,6 +225,24 @@ begin
     new.draft_status := old.draft_status;
   elsif new.draft_status = 'none' then
     new.draft_status := old.draft_status;
+  end if;
+
+  -- Auto e-mail: approving a draft queues it (flagged drafts are only sent
+  -- after this approval); taking the approval back (editing an approved
+  -- draft) or filing it yourself removes it from the queue. Edits to a clean,
+  -- auto-queued draft stay queued and are sent with the edits.
+  -- Duplicates are never e-mailed.
+  if new.draft_status = 'approved' and old.draft_status is distinct from 'approved'
+     and old.email_status in ('none', 'failed', 'skipped') and old.duplicate_of is null then
+    new.email_status := 'queued';
+    new.email_attempts := 0;
+    new.email_error := null;
+    new.email_next_attempt_at := null;
+  elsif old.email_status = 'queued' and (
+          new.draft_status = 'filed'
+          or (old.draft_status = 'approved' and new.draft_status = 'draft')
+        ) then
+    new.email_status := 'none';
   end if;
 
   return new;
