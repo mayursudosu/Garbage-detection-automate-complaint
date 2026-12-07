@@ -117,3 +117,178 @@ create policy "Authenticated users read complaint photos and results"
       or (storage.foldername(name))[1] = 'results'
     )
   );
+
+-- 4. Admin portal (govt officials): dedicated accounts, server-verified login,
+--    and RPCs that return every user's data. Nothing here is reachable from the
+--    citizen-facing page; the portal lives behind a hidden URL.
+
+create extension if not exists pgcrypto with schema extensions;
+
+create table if not exists public.admins (
+  id uuid primary key default gen_random_uuid(),
+  username text unique not null,
+  password_hash text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Lock the table down: no direct reads/writes, only the security-definer functions below.
+alter table public.admins enable row level security;
+revoke all on public.admins from anon, authenticated;
+
+-- Verifies an admin account. Raises on failure so callers can bail out early.
+create or replace function public.admin_check_actor(p_actor_username text, p_actor_password text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if not exists (
+    select 1 from public.admins a
+    where a.username = p_actor_username
+      and a.password_hash = crypt(p_actor_password, a.password_hash)
+  ) then
+    raise exception 'Invalid admin credentials';
+  end if;
+end;
+$$;
+
+-- Login: returns the admin's id/name when the password matches, nothing otherwise.
+create or replace function public.admin_authenticate(p_username text, p_password text)
+returns table (admin_id uuid, admin_name text)
+language sql
+security definer
+set search_path = public, extensions
+as $$
+  select a.id, a.username
+  from public.admins a
+  where a.username = p_username
+    and a.password_hash = crypt(p_password, a.password_hash);
+$$;
+
+-- Add a new admin (only an already-signed-in admin can do this).
+create or replace function public.admin_create_admin(
+  p_actor_username text, p_actor_password text,
+  p_new_username text, p_new_password text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  if p_new_username is null or length(trim(p_new_username)) < 3 then
+    raise exception 'Username must be at least 3 characters';
+  end if;
+  if p_new_password is null or length(p_new_password) < 6 then
+    raise exception 'Password must be at least 6 characters';
+  end if;
+  insert into public.admins (username, password_hash)
+  values (trim(p_new_username), crypt(p_new_password, gen_salt('bf')))
+  on conflict (username) do nothing;
+  return found;
+end;
+$$;
+
+create or replace function public.admin_list_admins(p_actor_username text, p_actor_password text)
+returns table (admin_id uuid, admin_name text, admin_created_at timestamptz)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  return query
+  select a.id, a.username, a.created_at from public.admins a order by a.created_at;
+end;
+$$;
+
+-- Every citizen account (read straight from auth.users by the function owner).
+create or replace function public.admin_list_users(
+  p_actor_username text, p_actor_password text,
+  p_user_id uuid default null
+)
+returns table (
+  user_id uuid, user_email text, signed_up_at timestamptz, last_signed_in timestamptz,
+  complaint_count bigint, open_complaints bigint, resolved_complaints bigint
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  return query
+  select u.id, u.email, u.created_at, u.last_sign_in_at,
+         count(c.id),
+         count(c.id) filter (where c.status in ('ongoing', 'awaiting_ack', 'reopened')),
+         count(c.id) filter (where c.status in ('resolved', 'closed_unverified'))
+  from auth.users u
+  left join public.complaints c on c.user_id = u.id
+  where p_user_id is null or u.id = p_user_id
+  group by u.id, u.email, u.created_at, u.last_sign_in_at
+  order by u.created_at desc;
+end;
+$$;
+
+-- Every complaint, all columns, optionally filtered by citizen or free text.
+create or replace function public.admin_list_complaints(
+  p_actor_username text, p_actor_password text,
+  p_user_id uuid default null, p_search text default null
+)
+returns setof public.complaints
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  return query
+  select * from public.complaints c
+  where (p_user_id is null or c.user_id = p_user_id)
+    and (
+      p_search is null or length(trim(p_search)) = 0
+      or c.code ilike '%' || p_search || '%'
+      or c.address ilike '%' || p_search || '%'
+      or c.ward ilike '%' || p_search || '%'
+      or c.title ilike '%' || p_search || '%'
+    )
+  order by c.created_at desc;
+end;
+$$;
+
+-- Move a complaint between statuses (mark cleaned, reopen, close).
+create or replace function public.admin_set_status(
+  p_actor_username text, p_actor_password text,
+  p_code text, p_new_status text,
+  p_authority_note text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_actor_username, p_actor_password);
+  if p_new_status not in ('ongoing', 'awaiting_ack', 'reopened', 'resolved', 'closed_unverified') then
+    raise exception 'Invalid status %', p_new_status;
+  end if;
+  update public.complaints
+  set status = p_new_status,
+      authority_note = coalesce(p_authority_note, authority_note)
+  where code = p_code;
+  return found;
+end;
+$$;
+
+-- The anon key may call these (they verify the admin password themselves);
+-- everything else on the table stays locked.
+revoke execute on function public.admin_authenticate(text, text) from public;
+grant execute on function public.admin_authenticate(text, text) to anon, authenticated;
+grant execute on function public.admin_check_actor(text, text) to anon, authenticated;
+grant execute on function public.admin_create_admin(text, text, text, text) to anon, authenticated;
+grant execute on function public.admin_list_admins(text, text) to anon, authenticated;
+grant execute on function public.admin_list_users(text, text, uuid) to anon, authenticated;
+grant execute on function public.admin_list_complaints(text, text, uuid, text) to anon, authenticated;
+grant execute on function public.admin_set_status(text, text, text, text, text) to anon, authenticated;

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>CleanStreet — Control Room</title>
+  <link rel="stylesheet" href="./admin.css" />
+</head>
+<body>
+  <!-- Admin login -->
+  <div class="admin-login" id="admin-login">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+            <circle cx="12" cy="10" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-name">CleanStreet</span>
+          <span class="brand-sub">Municipal Control Room</span>
+        </div>
+      </div>
+
+      <h1 class="login-title">Administrator sign in</h1>
+      <p class="login-hint">Authorised personnel only. Sessions are recorded against your admin account.</p>
+
+      <div class="alert" id="login-alert" hidden></div>
+
+      <form id="admin-login-form" autocomplete="off">
+        <label class="field-label" for="admin-username">Username</label>
+        <input id="admin-username" type="text" autocomplete="username" required placeholder="Enter admin username" />
+        <label class="field-label" for="admin-password">Password</label>
+        <input id="admin-password" type="password" autocomplete="current-password" required placeholder="Enter password" />
+        <button class="btn btn-primary btn-block" id="login-submit" type="submit">Sign in to Control Room</button>
+      </form>
+
+      <div class="login-foot">CleanStreet · Solid Waste Monitoring</div>
+    </div>
+  </div>
+
+  <!-- Admin dashboard -->
+  <div class="admin-app" id="admin-app" hidden>
+    <aside class="admin-side">
+      <div class="side-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+            <circle cx="12" cy="10" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <span class="side-brand-name">CleanStreet</span>
+          <span class="side-brand-sub">Control Room</span>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="side-nav">
+        <button class="side-link active" data-view="overview" type="button">
+          <span class="side-ico">▦</span> Overview
+        </button>
+        <button class="side-link" data-view="complaints" type="button">
+          <span class="side-ico">☷</span> All Complaints
+        </button>
+        <button class="side-link" data-view="users" type="button">
+          <span class="side-ico">◉</span> Citizens
+        </button>
+        <button class="side-link" data-view="admins" type="button">
+          <span class="side-ico">⚿</span> Administrators
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-admin">
+          <span class="side-avatar" id="admin-avatar">A</span>
+          <div>
+            <div class="side-admin-name" id="admin-name">—</div>
+            <div class="side-admin-role">Administrator</div>
+          </div>
+        </div>
+        <button class="btn btn-outline btn-sm btn-block" id="admin-signout" type="button">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="admin-main">
+      <header class="admin-top">
+        <div>
+          <h1 id="view-title">Overview</h1>
+          <span class="muted" id="view-sub">City-wide complaint monitoring</span>
+        </div>
+        <div class="top-right" id="top-right"></div>
+      </header>
+
+      <div class="alert" id="app-alert" hidden></div>
+
+      <section class="view" id="view-overview">
+        <div class="stat-grid" id="stat-grid"></div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Latest complaints</h2>
+            <button class="btn btn-outline btn-sm" data-goto="complaints" type="button">View all</button>
+          </div>
+          <div class="table-wrap"><table class="table" id="recent-table"></table></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-complaints" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>All complaints</h2>
+            <div class="filters">
+              <input id="complaint-search" type="search" placeholder="Search code, address, ward…" />
+              <select id="filter-status">
+                <option value="">Any status</option>
+                <option value="ongoing">Ongoing</option>
+                <option value="awaiting_ack">Awaiting ack</option>
+                <option value="reopened">Reopened</option>
+                <option value="resolved">Resolved</option>
+                <option value="closed_unverified">Closed</option>
+              </select>
+              <select id="filter-priority">
+                <option value="">Any priority</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+                <option value="not_rated">Needs review</option>
+              </select>
+              <select id="filter-draft">
+                <option value="">Any draft</option>
+                <option value="draft">Draft</option>
+                <option value="approved">Approved</option>
+                <option value="filed">Filed</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="table" id="complaints-table"></table></div>
+          <div class="table-foot muted" id="complaints-count"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-users" hidden>
+        <div class="panel">
+          <div class="panel-head"><h2>Citizens</h2><span class="muted" id="users-count"></span></div>
+          <div class="table-wrap"><table class="table" id="users-table"></table></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-admins" hidden>
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h2>Administrators</h2></div>
+            <div class="table-wrap"><table class="table" id="admins-table"></table></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Add new administrator</h2></div>
+            <div class="alert" id="admin-form-alert" hidden></div>
+            <form id="add-admin-form" autocomplete="off">
+              <label class="field-label" for="new-admin-user">Username</label>
+              <input id="new-admin-user" type="text" required minlength="3" placeholder="e.g. ward84admin" />
+              <label class="field-label" for="new-admin-pass">Password</label>
+              <input id="new-admin-pass" type="password" required minlength="6" placeholder="At least 6 characters" />
+              <button class="btn btn-primary btn-block" type="submit">Create administrator</button>
+            </form>
+            <p class="muted small">New administrators sign in on this page with the username and password you set here.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Complaint detail -->
+  <div class="modal" id="detail-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 id="detail-title">Complaint</h2>
+        <button class="icon-btn" id="detail-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="detail-body"></div>
+      <div class="modal-foot" id="detail-foot"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="./env.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script type="module" src="./admin.js"></script>
+</body>
+</html>

@@ -37,7 +37,11 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/env.js":
+        path = self.path.split("?", 1)[0]
+        if path == "/meisadmin":
+            # Hidden admin portal entry point (not linked from anywhere in the app)
+            self.path = "/admin.html"
+        if path == "/env.js":
             env = load_dotenv(ENV_FILE)
             body = (
                 f"window.__SUPABASE_URL__ = {json.dumps(env.get('SUPABASE_URL', ''))};\n"

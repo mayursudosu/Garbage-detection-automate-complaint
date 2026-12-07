@@ -478,11 +478,29 @@ result.json ──► address (Nominatim) ──► ward (GeoJSON, optional) ─
 
 ---
 
+## Admin Control Room (for officials)
+
+A separate, hidden console where a govt official can see **every citizen and every complaint** with full detail (photos, AI overlays, priority, ward/address, the drafted letter, filing state) and move cases between statuses.
+
+- **URL:** `http://localhost:8000/meisadmin` — the route is served by `serve_frontend.py` and is not linked anywhere in the citizen app.
+- **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). Passwords never ship to the browser, and the citizen anon key can read nothing on its own — every page of data goes through security-definer functions that verify the admin password first.
+- **Views:** Overview (citizens / complaints / open / high-priority stats + latest cases), All Complaints (search + status/priority/draft filters, click a row for the full detail panel), Citizens (accounts, sign-up/last sign-in, complaint counts, jump to their cases), Administrators (list + add a new admin — the new person then signs in on the same hidden URL).
+- **Set-up:** run `backend/supabase_schema.sql` (creates `admins` and the RPCs), then seed your first admin once in the SQL Editor:
+
+```sql
+insert into public.admins (username, password_hash)
+values ('YOUR_USERNAME', extensions.crypt('YOUR_PASSWORD', extensions.gen_salt('bf')))
+on conflict (username) do update set password_hash = excluded.password_hash;
+```
+
+---
+
 ## Security Notes
 
 - **Public key only in the browser.** `SUPABASE_ANON_KEY` goes to the frontend; the `service_role` key exists only in local `.env` files for the worker.
 - **RLS is on.** Users read/update **only their own** complaints; the worker uses the service-role key.
 - **Private photo bucket.** Photos are never listable — the app fetches short-lived signed URLs.
+- **Admin portal is a separate door.** Hidden route, dedicated `admins` table (bcrypt hashes), all reads via security-definer RPCs that verify the admin password per call; no admin data is reachable from the citizen session.
 - **Secrets are gitignored.** `.env`, `backend/.env`, `frontend/env.js` never enter git (see [`git_commit.md`](git_commit.md) for the full exclusion list and leak-check commands).
 - **Browser data is untrusted.** Location limits are re-checked server-side because GPS fields can be spoofed.
 - **Never commit keys.** If one ever lands in history, rotate it in the Supabase dashboard immediately.
