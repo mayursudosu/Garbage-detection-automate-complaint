@@ -213,12 +213,15 @@ def process_one_job(
 
     except Exception as exc:
         print(f"[worker] Error on job {job_id}: {exc}")
-        client.table("complaints").update(
-            {
-                "processing_status": "failed",
-                "processing_error": str(exc)[:500],
-            }
-        ).eq("id", job_id).execute()
+        try:
+            client.table("complaints").update(
+                {
+                    "processing_status": "failed",
+                    "processing_error": str(exc)[:500],
+                }
+            ).eq("id", job_id).execute()
+        except Exception as update_exc:  # e.g. network blip; stale-job reclaim will retry it
+            print(f"[worker] Could not mark job {job_id} as failed: {update_exc}")
         return True
 
 
@@ -245,9 +248,16 @@ def main() -> None:
     while True:
         # Check for stale jobs about once a minute, and always on startup.
         if time.monotonic() - last_reclaim >= 60:
-            reclaim_stale_jobs(client, cfg.stale_job_timeout_sec, cfg.max_job_attempts)
+            try:
+                reclaim_stale_jobs(client, cfg.stale_job_timeout_sec, cfg.max_job_attempts)
+            except Exception as exc:
+                print(f"[worker] Stale-job check failed: {exc}")
             last_reclaim = time.monotonic()
-        did_work = process_one_job(client, processor, storage, ward_lookup)
+        try:
+            did_work = process_one_job(client, processor, storage, ward_lookup)
+        except Exception as exc:  # Supabase/network error while fetching or locking a job
+            print(f"[worker] Poll failed: {exc}")
+            did_work = False
         if args.once:
             break
         if not did_work:

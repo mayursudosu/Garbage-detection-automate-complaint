@@ -35,6 +35,14 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-07 — Private AI results, local-only dev server, sturdier worker
+- **Changes**:
+  - **Storage policy** (`backend/supabase_schema.sql`): `results/<complaint id>/...` overlays and masks are now readable only by the owner of that complaint (previously any signed-in user could read every result).
+  - **Dev server** (`serve_frontend.py`): binds to `127.0.0.1` by default; pass a host as the second argument (`python3 serve_frontend.py 8000 0.0.0.0`) to expose it on the network on purpose.
+  - **Worker** (`backend/worker.py`): a failed "mark job failed" update, a failed poll, or a failed stale-job check is now logged instead of crashing the loop.
+- **Needs a DB update:** re-run `backend/supabase_schema.sql`.
+- **Simple summary**: Other users can no longer open your AI result images, the local website is no longer visible to everyone on the same Wi-Fi unless you ask for it, and a short internet hiccup no longer stops the AI worker.
+
 ### 2026-12-07 — Admin portal: login lockout, session tokens, working photos
 - **Changes**:
   - **Schema** (`backend/supabase_schema.sql`): `admins` gains `failed_attempts` / `locked_until`; new `admin_sessions` table (SHA-256 of the token, 8-hour expiry). `admin_authenticate` now never raises (so failed attempts are actually counted), locks an account for 15 minutes after 5 wrong passwords, and returns a session token. All other admin RPCs take `p_token` instead of username+password; new `admin_logout` and `admin_whoami`. `admin_check_actor` is no longer callable from the browser. Minimum new-admin password raised to 10 characters. Old function signatures are dropped by the script.

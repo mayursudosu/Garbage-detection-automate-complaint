@@ -15,6 +15,10 @@ python3 serve_frontend.py
   ```bash
   python3 serve_frontend.py 8080
   ```
+- Only this computer can open it by default. To test from a phone on the same Wi-Fi:
+  ```bash
+  python3 serve_frontend.py 8000 0.0.0.0
+  ```
 
 ### Regenerate `frontend/env.js` from `.env` (if using `http.server` or Live Server)
 ```bash

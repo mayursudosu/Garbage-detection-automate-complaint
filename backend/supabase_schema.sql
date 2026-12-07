@@ -210,7 +210,15 @@ create policy "Authenticated users read complaint photos and results"
     bucket_id = 'complaint-photo'
     and (
       (storage.foldername(name))[1] = auth.uid()::text
-      or (storage.foldername(name))[1] = 'results'
+      or (
+        -- AI artifacts live at results/<complaint id>/...: only the owner may read them.
+        (storage.foldername(name))[1] = 'results'
+        and exists (
+          select 1 from public.complaints c
+          where c.id::text = (storage.foldername(name))[2]
+            and c.user_id = auth.uid()
+        )
+      )
     )
   );
 

@@ -3,6 +3,7 @@
 Usage:
     python3 serve_frontend.py          # serves on http://localhost:8000
     python3 serve_frontend.py 8080     # serves on http://localhost:8080
+    python3 serve_frontend.py 8000 0.0.0.0   # also reachable from other devices on your network (e.g. a phone)
 """
 
 from __future__ import annotations
@@ -132,8 +133,12 @@ def _supabase_post(url: str, key: str, payload: dict):
 
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    server = ThreadingHTTPServer(("0.0.0.0", port), CleanStreetHandler)
-    print(f"Serving CleanStreet frontend at http://localhost:{port} (reading .env)")
+    # Local-only by default; pass 0.0.0.0 explicitly to expose it on the network.
+    host = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
+    server = ThreadingHTTPServer((host, port), CleanStreetHandler)
+    print(f"Serving CleanStreet frontend at http://{host}:{port} (reading .env)")
+    if host != "127.0.0.1":
+        print("Warning: reachable from other devices on this network.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
