@@ -35,6 +35,33 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-09 — Added Universal Dark Mode across Landing Page, Citizen App, and Admin Portal
+- **Changes**:
+  - Created `frontend/theme.js` (loaded synchronously in `<head>` of both `index.html` and `admin.html` to prevent white flash on reload). Reads saved preference (`localStorage.cleanstreet_theme`) or OS `prefers-color-scheme`, syncs across open tabs via `storage` events, and wires all `[data-theme-toggle]` sun/moon buttons.
+  - Added theme toggle buttons to the Public Landing Page navbar, Auth screen, Citizen Dashboard topbar, Admin Login card, and Admin Control Room topbar (`frontend/index.html`, `frontend/admin.html`).
+  - Added deep forest-charcoal `[data-theme="dark"]` palette tokens and component overrides across `frontend/styles.css`, `frontend/landing.css`, and `frontend/admin.css` for crisp contrast on cards, tables, modals, badges, timelines, inputs, and map containers.
+  - Added dark-mode verification test in `backend/tests/test_citizen_features.py` and verified `python3 -m pytest -q`, `node --check frontend/theme.js`, and HTTP 200 route checks.
+- **Simple summary**: Added a full Dark Mode toggle that works seamlessly across every single page—landing page, login/signup, citizen dashboard, modals, maps, and the `/meisadmin` Control Room—using a deep forest-charcoal palette that matches CleanStreet's brand, remembers your preference, and stays in sync across tabs with zero flash on reload.
+
+### 2026-12-09 — Upgraded Public Landing Page (`frontend/landing.css`, `index.html`, `citizen_features.js`)
+- **Changes**:
+  - Created dedicated `frontend/landing.css` (separated from dashboard styles, respecting `prefers-reduced-motion`) and added SEO + Open Graph metadata to `frontend/index.html`.
+  - Built all 9 public homepage sections: sticky responsive Navigation Bar (Home, How It Works, Features, About, Sign In, Get Started), Hero ("Cleaner Streets Start With One Report." + product composition illustration), The Problem (3 illustrated cards), Introducing CleanStreet (value + 4-node civic loop), How It Works (5 connected interactive steps: Capture → Locate → Analyse → Report → Track), Platform Features (7 real capabilities with SVG icons), Interactive 5-stage Product Demonstration (with Previous/Next controls and clear sample-data label), Final CTA ("Be Part of Cleaner Streets."), and Footer.
+  - Added `IntersectionObserver` scroll-reveal animations and hash deep-link restoration (`#ongoing`, `#history`, `#map`, `#nearby`) for authenticated refreshes in `frontend/app.js`.
+  - Updated `backend/tests/test_citizen_features.py` and verified `python3 -m pytest -q` (`129 passed`), `node --check`, and HTTP 200 route smoke tests including `/landing.css` and `/meisadmin`.
+- **Simple summary**: We elevated the public homepage into a complete 9-section SaaS product website in its own `landing.css` stylesheet—covering the hero with product preview, the problem, About CleanStreet, a 5-step How It Works track, 7 real feature cards, an interactive 5-stage walkthrough demo, final CTA, and footer—while keeping authenticated dashboard deep-links and `/meisadmin` working smoothly.
+
+### 2026-12-09 — Implemented 5 Citizen Features & Public Landing Page
+- **Changes**:
+  - **Public Landing Page (`frontend/index.html`, `styles.css`, `citizen_features.js`, `app.js`)**: Logged-out visitors now land on a responsive CleanStreet homepage (hero, Sign In / Get Started CTAs, interactive 3-tab visual demo for AI Detection / Location Pin / Live Tracking, interactive 4-step How Reporting Works, Features grid, How AI Helps section, footer). Sign In / Get Started open the existing Supabase Auth flow (with "← Back to Home"), authenticated users go directly to the citizen dashboard, and Sign Out returns to the landing page.
+  - **1. Complaint Tracking (`backend/supabase_schema.sql`, `frontend/citizen_features.js`)**: Added `citizen_list_complaint_events(p_complaint_id)` RPC returning chronological citizen-safe progress events while stripping internal admin notes and admin usernames; displayed inside the new **Track & Follow-up** modal (`#track-modal`).
+  - **2. Persistent In-App Notifications (`citizen_notifications` table + `trg_complaint_events_notify` trigger)**: Automatically creates persistent notifications on AI completion/review requests, admin acknowledgements, filing/ward e-mails, status updates, resolution, and nearby citizen support; added topbar bell badge + Notifications modal with mark-read / mark-all-read and click-to-track.
+  - **3. Follow-up Evidence (`complaint_followups` table + `guard_and_log_followup` trigger)**: Append-only citizen follow-up messages and photos (validated to `<uid>/` folder) that log to the timeline without overwriting original evidence.
+  - **4. Cleanup Verification History (`complaint_verifications` table + upgraded `#ack-modal`)**: Citizens can confirm cleanup with optional after-cleanup photos or reopen complaints while preserving full verification history in `#track-modal`.
+  - **5. Privacy-Safe Nearby Complaints Map (`complaint_supports` table + `list_nearby_complaints` & `toggle_complaint_support` RPCs + `#page-nearby`)**: Dedicated MapLibre + OpenFreeMap page (with clustering & offline fallback) showing nearby garbage locations, priority, status, and **Support Report** toggle without exposing private citizen identity or photos.
+  - **Tests**: Added `backend/tests/test_citizen_features.py` (5 tests) and verified full suite (`python3 -m pytest -q`) + `node --check` on all frontend JS modules + HTTP route smoke test.
+- **Simple summary**: CleanStreet now welcomes logged-out visitors with a modern interactive landing page before login, and gives signed-in citizens five major new tools: a live progress timeline (hiding internal admin notes), persistent notifications with a bell icon, append-only follow-up photos/messages, cleanup verification with optional after-photos and full history, and a privacy-safe Nearby Reports map where citizens can support existing complaints instead of duplicating them.
+
 ### 2026-12-09 — Added Admin Delete Complaint (DB RPC + Storage cleanup + UI confirmation)
 - **Changes**:
   - Added token-verified `public.admin_delete_complaint(p_token, p_code)` RPC to `backend/supabase_schema.sql` that deletes a spam/abusive complaint (cascading its `complaint_events`) and returns all associated photo/overlay/mask storage paths.
