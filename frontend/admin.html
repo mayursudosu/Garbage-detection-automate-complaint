@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>CleanStreet — Control Room</title>
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="./admin.css" />
 </head>
@@ -12,17 +13,20 @@
   <!-- Admin login -->
   <div class="admin-login" id="admin-login">
     <div class="login-card">
-      <div class="login-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
-            <circle cx="12" cy="10" r="2.5"/>
-          </svg>
+      <div class="login-brand-row">
+        <div class="login-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+              <circle cx="12" cy="10" r="2.5"/>
+            </svg>
+          </div>
+          <div>
+            <span class="brand-name">CleanStreet</span>
+            <span class="brand-sub">Municipal Control Room</span>
+          </div>
         </div>
-        <div>
-          <span class="brand-name">CleanStreet</span>
-          <span class="brand-sub">Municipal Control Room</span>
-        </div>
+        <button class="btn btn-outline btn-sm btn-theme-toggle" data-theme-toggle type="button" aria-label="Toggle dark mode"></button>
       </div>
 
       <h1 class="login-title">Administrator sign in</h1>
@@ -125,6 +129,7 @@
           </div>
         </div>
         <div class="top-right" id="top-right">
+          <button class="btn btn-outline btn-sm btn-theme-toggle" data-theme-toggle data-theme-label="true" type="button" aria-label="Toggle dark mode"></button>
           <button class="btn btn-outline btn-sm" id="refresh-view-btn" type="button" title="Refresh data">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             Refresh
