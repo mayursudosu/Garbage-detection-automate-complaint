@@ -998,3 +998,443 @@ grant execute on function public.admin_set_status(text, text, text, text) to ano
 grant execute on function public.admin_acknowledge_complaint(text, text, text) to anon, authenticated;
 grant execute on function public.admin_list_complaint_events(text, uuid) to anon, authenticated;
 grant execute on function public.admin_delete_complaint(text, text) to anon, authenticated;
+
+-- ============================================================================
+-- 6. Citizen Features: Tracking Timeline, Notifications, Follow-up Evidence,
+--    Cleanup Verification History, and Privacy-Safe Nearby Complaints Map
+-- ============================================================================
+
+-- 6a. Citizen-safe complaint progress timeline (never exposes internal admin notes or admin usernames)
+create or replace function public.citizen_list_complaint_events(p_complaint_id uuid)
+returns table (
+  event_id uuid,
+  complaint_id uuid,
+  event_type text,
+  actor_type text,
+  actor_label text,
+  details jsonb,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if not exists (
+    select 1 from public.complaints c
+    where c.id = p_complaint_id and c.user_id = auth.uid()
+  ) then
+    raise exception 'Complaint not found or access denied';
+  end if;
+
+  return query
+  select
+    e.id,
+    e.complaint_id,
+    e.event_type,
+    e.actor_type,
+    case
+      when e.actor_type = 'admin' then 'Municipal Control Room'
+      when e.actor_type = 'worker' then 'CleanStreet AI'
+      when e.actor_type = 'citizen' then 'You'
+      else 'CleanStreet'
+    end as actor_label,
+    -- Strip internal admin notes & raw error stack traces before returning to citizen
+    (coalesce(e.details, '{}'::jsonb) - 'authority_note' - 'note' - 'error' - 'intended_to')
+      || case
+           when e.event_type in ('citizen_acknowledged', 'citizen_followup') and e.details ? 'note'
+             then jsonb_build_object('note', e.details->>'note')
+           when e.event_type = 'citizen_followup' and e.details ? 'message'
+             then jsonb_build_object('message', e.details->>'message')
+           else '{}'::jsonb
+         end as details,
+    e.created_at
+  from public.complaint_events e
+  where e.complaint_id = p_complaint_id
+  order by e.created_at asc, e.id asc;
+end;
+$$;
+
+-- 6b. Persistent in-app notifications for citizens
+create table if not exists public.citizen_notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  complaint_id uuid references public.complaints(id) on delete cascade,
+  complaint_code text,
+  kind text not null default 'status'
+    check (kind in ('acknowledgement', 'filing', 'status', 'resolved', 'info_request', 'ai_complete', 'support')),
+  title text not null,
+  body text not null,
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_citizen_notifications_user_time
+  on public.citizen_notifications (user_id, created_at desc);
+
+alter table public.citizen_notifications enable row level security;
+
+drop policy if exists "Citizens read own notifications" on public.citizen_notifications;
+create policy "Citizens read own notifications"
+  on public.citizen_notifications for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "Citizens mark own notifications read" on public.citizen_notifications;
+create policy "Citizens mark own notifications read"
+  on public.citizen_notifications for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- Automatically generate persistent citizen notifications from complaint_events
+create or replace function public.notify_citizen_on_complaint_event()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_user_id uuid;
+  v_code text;
+  v_kind text;
+  v_title text;
+  v_body text;
+begin
+  select c.user_id, c.code into v_user_id, v_code
+  from public.complaints c where c.id = new.complaint_id;
+  if v_user_id is null then
+    return new;
+  end if;
+
+  if new.event_type = 'ai_processing_completed' then
+    if coalesce((new.details->>'needs_review')::boolean, false) then
+      v_kind := 'info_request';
+      v_title := v_code || ': Additional review needed';
+      v_body := 'AI finished checking your photo, but some details need your confirmation before filing.';
+    else
+      v_kind := 'ai_complete';
+      v_title := v_code || ': AI analysis complete';
+      v_body := 'Your report was analysed and assigned ' || coalesce(new.details->>'priority', 'normal') || ' priority.';
+    end if;
+  elsif new.event_type = 'admin_acknowledged' then
+    v_kind := 'acknowledgement';
+    v_title := v_code || ': Acknowledged by authorities';
+    v_body := 'Your complaint has been reviewed and acknowledged by the Municipal Control Room.';
+  elsif new.event_type = 'complaint_filed' then
+    v_kind := 'filing';
+    v_title := v_code || ': Complaint filed';
+    v_body := 'Your complaint was filed via ' || coalesce(new.details->>'channel', 'official channel') || '.';
+  elsif new.event_type = 'email_sent' then
+    v_kind := 'filing';
+    v_title := v_code || ': Sent to ward office';
+    v_body := case
+      when coalesce((new.details->>'test_mode')::boolean, false)
+        then 'A test e-mail copy of your complaint draft was sent.'
+      else 'Your complaint letter and photos were e-mailed to the ward office.'
+    end;
+  elsif new.event_type in ('admin_status_changed', 'status_changed') and new.actor_type <> 'citizen' then
+    if new.details->>'to_status' = 'resolved' then
+      v_kind := 'resolved';
+      v_title := v_code || ': Marked as resolved';
+      v_body := 'This complaint has been marked resolved. Please verify if the area is clean.';
+    elsif new.details->>'to_status' = 'awaiting_ack' then
+      v_kind := 'info_request';
+      v_title := v_code || ': Please verify cleanup';
+      v_body := 'Authorities marked this spot cleared. Confirm whether the garbage is actually gone.';
+    else
+      v_kind := 'status';
+      v_title := v_code || ': Status updated';
+      v_body := 'Status changed to ' || coalesce(new.details->>'to_status', 'updated') || '.';
+    end if;
+  else
+    return new;
+  end if;
+
+  insert into public.citizen_notifications (user_id, complaint_id, complaint_code, kind, title, body)
+  values (v_user_id, new.complaint_id, v_code, v_kind, v_title, v_body);
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_complaint_events_notify on public.complaint_events;
+create trigger trg_complaint_events_notify
+after insert on public.complaint_events
+for each row execute function public.notify_citizen_on_complaint_event();
+
+-- 6c. Follow-up Evidence (append-only photos & messages without overwriting original complaint)
+create table if not exists public.complaint_followups (
+  id uuid primary key default gen_random_uuid(),
+  complaint_id uuid not null references public.complaints(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  message text not null default '',
+  photo_paths jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_complaint_followups_complaint_time
+  on public.complaint_followups (complaint_id, created_at asc);
+
+alter table public.complaint_followups enable row level security;
+
+drop policy if exists "Citizens read own complaint followups" on public.complaint_followups;
+create policy "Citizens read own complaint followups"
+  on public.complaint_followups for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "Citizens add followups to own complaints" on public.complaint_followups;
+create policy "Citizens add followups to own complaints"
+  on public.complaint_followups for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.complaints c
+      where c.id = complaint_id and c.user_id = auth.uid()
+    )
+  );
+
+create or replace function public.guard_and_log_followup()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  p text;
+  v_photo_count integer := 0;
+begin
+  if jsonb_typeof(coalesce(new.photo_paths, '[]'::jsonb)) <> 'array' then
+    raise exception 'photo_paths must be an array';
+  end if;
+  for p in select jsonb_array_elements_text(coalesce(new.photo_paths, '[]'::jsonb)) loop
+    if split_part(p, '/', 1) <> new.user_id::text or position('..' in p) > 0 then
+      raise exception 'Follow-up photos must be inside your own folder';
+    end if;
+    v_photo_count := v_photo_count + 1;
+  end loop;
+  if length(trim(coalesce(new.message, ''))) = 0 and v_photo_count = 0 then
+    raise exception 'Follow-up must include a message or at least one photo';
+  end if;
+
+  insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+  values (
+    new.complaint_id,
+    'citizen_followup',
+    'citizen',
+    'Citizen',
+    jsonb_build_object(
+      'message', left(trim(coalesce(new.message, '')), 240),
+      'photo_count', v_photo_count
+    )
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_complaint_followups_log on public.complaint_followups;
+create trigger trg_complaint_followups_log
+after insert on public.complaint_followups
+for each row execute function public.guard_and_log_followup();
+
+-- 6d. Cleanup Verification History (preserves every confirmation/reopen + optional after-cleanup photos)
+create table if not exists public.complaint_verifications (
+  id uuid primary key default gen_random_uuid(),
+  complaint_id uuid not null references public.complaints(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  cleaned boolean not null,
+  note text not null default '',
+  photo_paths jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_complaint_verifications_complaint_time
+  on public.complaint_verifications (complaint_id, created_at desc);
+
+alter table public.complaint_verifications enable row level security;
+
+drop policy if exists "Citizens read own complaint verifications" on public.complaint_verifications;
+create policy "Citizens read own complaint verifications"
+  on public.complaint_verifications for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "Citizens insert verifications on own complaints" on public.complaint_verifications;
+create policy "Citizens insert verifications on own complaints"
+  on public.complaint_verifications for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.complaints c
+      where c.id = complaint_id and c.user_id = auth.uid()
+    )
+  );
+
+create or replace function public.guard_verification_photos()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  p text;
+begin
+  if jsonb_typeof(coalesce(new.photo_paths, '[]'::jsonb)) <> 'array' then
+    raise exception 'photo_paths must be an array';
+  end if;
+  for p in select jsonb_array_elements_text(coalesce(new.photo_paths, '[]'::jsonb)) loop
+    if split_part(p, '/', 1) <> new.user_id::text or position('..' in p) > 0 then
+      raise exception 'Verification photos must be inside your own folder';
+    end if;
+  end loop;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_complaint_verifications_guard on public.complaint_verifications;
+create trigger trg_complaint_verifications_guard
+before insert on public.complaint_verifications
+for each row execute function public.guard_verification_photos();
+
+-- 6e. Nearby Complaints & Citizen Support (privacy-safe: never exposes citizen identity or private photos)
+create table if not exists public.complaint_supports (
+  complaint_id uuid not null references public.complaints(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (complaint_id, user_id)
+);
+
+alter table public.complaint_supports enable row level security;
+
+drop policy if exists "Citizens manage own supports" on public.complaint_supports;
+create policy "Citizens manage own supports"
+  on public.complaint_supports for all
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create or replace function public.list_nearby_complaints(
+  p_lat double precision default null,
+  p_lon double precision default null,
+  p_radius_km double precision default 25.0
+)
+returns table (
+  complaint_id uuid,
+  code text,
+  ward text,
+  address text,
+  lat double precision,
+  lon double precision,
+  priority text,
+  status text,
+  created_at timestamptz,
+  support_count bigint,
+  supported_by_me boolean,
+  is_mine boolean
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+
+  return query
+  select
+    c.id as complaint_id,
+    c.code,
+    c.ward,
+    c.address,
+    c.lat,
+    c.lon,
+    c.priority,
+    c.status,
+    c.created_at,
+    (select count(*) from public.complaint_supports s where s.complaint_id = c.id) as support_count,
+    exists (
+      select 1 from public.complaint_supports s
+      where s.complaint_id = c.id and s.user_id = auth.uid()
+    ) as supported_by_me,
+    (c.user_id = auth.uid()) as is_mine
+  from public.complaints c
+  where c.duplicate_of is null
+    and c.lat is not null and c.lon is not null
+    and (
+      p_lat is null or p_lon is null
+      or (
+        abs(c.lat - p_lat) <= (p_radius_km / 111.0)
+        and abs(c.lon - p_lon) <= (p_radius_km / (111.0 * greatest(cos(radians(p_lat)), 0.1)))
+      )
+    )
+  order by c.created_at desc
+  limit 200;
+end;
+$$;
+
+create or replace function public.toggle_complaint_support(p_complaint_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_owner uuid;
+  v_code text;
+  v_supported boolean;
+  v_count bigint;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  select c.user_id, c.code into v_owner, v_code
+  from public.complaints c where c.id = p_complaint_id;
+  if v_owner is null then
+    raise exception 'Complaint not found';
+  end if;
+
+  if exists (
+    select 1 from public.complaint_supports s
+    where s.complaint_id = p_complaint_id and s.user_id = v_uid
+  ) then
+    delete from public.complaint_supports
+    where complaint_id = p_complaint_id and user_id = v_uid;
+    v_supported := false;
+  else
+    insert into public.complaint_supports (complaint_id, user_id)
+    values (p_complaint_id, v_uid);
+    v_supported := true;
+    if v_owner <> v_uid then
+      insert into public.citizen_notifications (user_id, complaint_id, complaint_code, kind, title, body)
+      values (
+        v_owner,
+        p_complaint_id,
+        v_code,
+        'support',
+        v_code || ': Supported by a nearby citizen',
+        'Another citizen confirmed and supported your roadside garbage report.'
+      );
+    end if;
+  end if;
+
+  select count(*) into v_count
+  from public.complaint_supports s where s.complaint_id = p_complaint_id;
+
+  return jsonb_build_object('supported', v_supported, 'support_count', v_count);
+end;
+$$;
+
+revoke execute on function public.citizen_list_complaint_events(uuid) from public;
+revoke execute on function public.list_nearby_complaints(double precision, double precision, double precision) from public;
+revoke execute on function public.toggle_complaint_support(uuid) from public;
+grant execute on function public.citizen_list_complaint_events(uuid) to authenticated;
+grant execute on function public.list_nearby_complaints(double precision, double precision, double precision) to authenticated;
+grant execute on function public.toggle_complaint_support(uuid) to authenticated;

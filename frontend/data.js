@@ -340,3 +340,180 @@ export async function getSignedStorageUrl(path, expiresSec = 3600) {
   const { data, error } = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(path, expiresSec);
   return error ? null : data?.signedUrl || null;
 }
+
+export async function getSignedStorageUrlMap(paths, expiresSec = 3600) {
+  const sb = getSupabaseClient();
+  const clean = [...new Set((paths || []).filter(Boolean))];
+  if (!sb || !clean.length) return {};
+  const { data } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(clean, expiresSec);
+  const map = {};
+  (Array.isArray(data) ? data : []).forEach((entry) => {
+    if (entry?.path && entry?.signedUrl) map[entry.path] = entry.signedUrl;
+  });
+  return map;
+}
+
+/* ---------- Citizen Feature APIs (Tracking, Notifications, Follow-ups, Verification, Nearby) ---------- */
+
+export async function fetchCitizenComplaintEvents(complaintDbId) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId) return [];
+  const { data, error } = await sb.rpc("citizen_list_complaint_events", {
+    p_complaint_id: complaintDbId,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function fetchNotifications(userId) {
+  const sb = getSupabaseClient();
+  if (!sb || !userId) return [];
+  const { data, error } = await sb
+    .from("citizen_notifications")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function markNotificationRead(notificationId) {
+  const sb = getSupabaseClient();
+  if (!sb || !notificationId) return;
+  const { error } = await sb
+    .from("citizen_notifications")
+    .update({ read_at: new Date().toISOString() })
+    .eq("id", notificationId);
+  if (error) throw error;
+}
+
+export async function markAllNotificationsRead(userId) {
+  const sb = getSupabaseClient();
+  if (!sb || !userId) return;
+  const { error } = await sb
+    .from("citizen_notifications")
+    .update({ read_at: new Date().toISOString() })
+    .eq("user_id", userId)
+    .is("read_at", null);
+  if (error) throw error;
+}
+
+async function uploadCitizenPhotos(userId, folderPrefix, photoDataUrls) {
+  const sb = getSupabaseClient();
+  const paths = [];
+  const stamp = Date.now();
+  for (let i = 0; i < (photoDataUrls || []).length; i++) {
+    const remotePath = `${userId}/${folderPrefix}/${stamp}_${i}.jpg`;
+    const blob = dataUrlToBlob(photoDataUrls[i]);
+    const { error } = await sb.storage
+      .from(STORAGE_BUCKET)
+      .upload(remotePath, blob, { contentType: "image/jpeg", upsert: true });
+    if (error) throw error;
+    paths.push(remotePath);
+  }
+  return paths;
+}
+
+export async function fetchComplaintFollowups(complaintDbId) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId) return [];
+  const { data, error } = await sb
+    .from("complaint_followups")
+    .select("*")
+    .eq("complaint_id", complaintDbId)
+    .order("created_at", { ascending: true });
+  if (error) throw error;
+  const rows = data || [];
+  const allPaths = rows.flatMap((r) => (Array.isArray(r.photo_paths) ? r.photo_paths : []));
+  const urlMap = await getSignedStorageUrlMap(allPaths);
+  return rows.map((r) => ({
+    ...r,
+    photoUrls: (Array.isArray(r.photo_paths) ? r.photo_paths : []).map((p) => urlMap[p]).filter(Boolean),
+  }));
+}
+
+export async function addComplaintFollowup({ complaintDbId, complaintCode, userId, message, photoDataUrls = [] }) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId || !userId) throw new Error("Sign in required.");
+  const photoPaths = await uploadCitizenPhotos(userId, `${complaintCode || complaintDbId}/followups`, photoDataUrls);
+  const { data, error } = await sb
+    .from("complaint_followups")
+    .insert({
+      complaint_id: complaintDbId,
+      user_id: userId,
+      message: (message || "").trim(),
+      photo_paths: photoPaths,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  const urlMap = await getSignedStorageUrlMap(photoPaths);
+  return {
+    ...data,
+    photoUrls: photoPaths.map((p) => urlMap[p]).filter(Boolean),
+  };
+}
+
+export async function fetchComplaintVerifications(complaintDbId) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId) return [];
+  const { data, error } = await sb
+    .from("complaint_verifications")
+    .select("*")
+    .eq("complaint_id", complaintDbId)
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  const rows = data || [];
+  const allPaths = rows.flatMap((r) => (Array.isArray(r.photo_paths) ? r.photo_paths : []));
+  const urlMap = await getSignedStorageUrlMap(allPaths);
+  return rows.map((r) => ({
+    ...r,
+    photoUrls: (Array.isArray(r.photo_paths) ? r.photo_paths : []).map((p) => urlMap[p]).filter(Boolean),
+  }));
+}
+
+export async function addComplaintVerification({ complaintDbId, complaintCode, userId, cleaned, note, photoDataUrls = [] }) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId || !userId) throw new Error("Sign in required.");
+  const photoPaths = await uploadCitizenPhotos(userId, `${complaintCode || complaintDbId}/verifications`, photoDataUrls);
+  const { data, error } = await sb
+    .from("complaint_verifications")
+    .insert({
+      complaint_id: complaintDbId,
+      user_id: userId,
+      cleaned: Boolean(cleaned),
+      note: (note || "").trim(),
+      photo_paths: photoPaths,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  const urlMap = await getSignedStorageUrlMap(photoPaths);
+  return {
+    ...data,
+    photoUrls: photoPaths.map((p) => urlMap[p]).filter(Boolean),
+  };
+}
+
+export async function fetchNearbyComplaints(lat = null, lon = null, radiusKm = 25) {
+  const sb = getSupabaseClient();
+  if (!sb) return [];
+  const { data, error } = await sb.rpc("list_nearby_complaints", {
+    p_lat: lat,
+    p_lon: lon,
+    p_radius_km: radiusKm,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function toggleNearbySupport(complaintDbId) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId) throw new Error("Sign in required.");
+  const { data, error } = await sb.rpc("toggle_complaint_support", {
+    p_complaint_id: complaintDbId,
+  });
+  if (error) throw error;
+  return data;
+}
