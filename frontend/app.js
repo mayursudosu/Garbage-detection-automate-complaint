@@ -1,4 +1,5 @@
 import {
+  addComplaintVerification,
   createRemoteComplaint,
   fetchUserComplaints,
   loadComplaints,
@@ -10,6 +11,15 @@ import {
   updateRemoteComplaintDraft,
   getSignedStorageUrl,
 } from "./data.js";
+import {
+  initLandingPage,
+  initNearbyFilters,
+  initNotificationsUI,
+  initTrackingAndFollowupUI,
+  loadNearbyPage,
+  openTrackModal,
+  refreshNotifications,
+} from "./citizen_features.js";
 import { ComplaintMapView, LocationPickerMap } from "./map.js";
 import { FILING_CHANNELS } from "./config.js";
 import {
@@ -47,8 +57,12 @@ const PAGE_META = {
     subtitle: "Past complaints that were cleaned, verified, or closed.",
   },
   map: {
-    title: "Complaint Map",
-    subtitle: "Explore registered garbage locations and GPS accuracy details.",
+    title: "My Map",
+    subtitle: "Explore your registered garbage locations and GPS accuracy details.",
+  },
+  nearby: {
+    title: "Nearby Reports",
+    subtitle: "See reported roadside garbage in your area and support existing reports.",
   },
 };
 
@@ -100,6 +114,9 @@ function formatNow() {
 function navigate(page) {
   if (!PAGE_META[page]) page = "dashboard";
   state.activePage = page;
+  if (window.location.hash !== `#${page}`) {
+    history.replaceState(null, "", `#${page}`);
+  }
 
   $$(".page").forEach((el) => el.classList.toggle("active", el.id === `page-${page}`));
   $$(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
@@ -111,6 +128,13 @@ function navigate(page) {
 
   if (page === "dashboard") dashboardMap?.resize();
   if (page === "map") fullMap?.resize();
+  if (page === "nearby") {
+    loadNearbyPage({
+      user: authState.session?.user || null,
+      fallbackComplaints: state.complaints,
+      showToast,
+    });
+  }
 }
 
 function closeMobileNav() {
@@ -129,13 +153,18 @@ function selectComplaint(id, jumpToMap = false) {
   }
 }
 
+let ackPhotoDataUrls = [];
+
 function openAckModal(id) {
   const item = state.complaints.find((c) => c.id === id);
   if (!item) return;
   state.ackTargetId = id;
-  $("#ack-modal-title").textContent = `Acknowledge Cleanup — ${item.id}`;
+  ackPhotoDataUrls = [];
+  $("#ack-modal-title").textContent = `Verify Area Cleanup — ${item.id}`;
   $("#ack-modal-desc").textContent = `${item.title} (${item.ward}). Has the garbage actually been cleaned in this area?`;
   $("#ack-note").value = "";
+  if ($("#ack-photo-input")) $("#ack-photo-input").value = "";
+  if ($("#ack-photo-preview")) $("#ack-photo-preview").innerHTML = "";
   const yesRadio = document.querySelector('input[name="ack-status"][value="cleaned"]');
   if (yesRadio) yesRadio.checked = true;
   $("#ack-modal").hidden = false;
@@ -148,8 +177,9 @@ async function submitAck() {
   const choice = document.querySelector('input[name="ack-status"]:checked')?.value || "cleaned";
   const note = $("#ack-note").value.trim();
   const now = formatNow();
+  const isCleaned = choice === "cleaned";
 
-  if (choice === "cleaned") {
+  if (isCleaned) {
     item.status = "resolved";
     item.updatedAt = now;
     item.acknowledgment = {
@@ -169,26 +199,45 @@ async function submitAck() {
   }
 
   if (authState.session?.user && item.dbId) {
+    setBusy("#ack-submit-btn", true, "Saving…", "Submit Verification");
     try {
       await updateRemoteComplaintAck(item.dbId, {
         status: item.status,
         authorityNote: item.authorityNote,
         acknowledgment: item.acknowledgment,
       });
+      await addComplaintVerification({
+        complaintDbId: item.dbId,
+        complaintCode: item.id,
+        userId: authState.session.user.id,
+        cleaned: isCleaned,
+        note: item.acknowledgment.note,
+        photoDataUrls: ackPhotoDataUrls,
+      }).catch(() => {});
     } catch (err) {
-      showToast(`Failed to save acknowledgment: ${err.message || err}`);
+      setBusy("#ack-submit-btn", false, "Saving…", "Submit Verification");
+      showToast(`Failed to save verification: ${err.message || err}`);
       return;
     }
+    setBusy("#ack-submit-btn", false, "Saving…", "Submit Verification");
   } else {
+    item.verifications = item.verifications || [];
+    item.verifications.unshift({
+      cleaned: isCleaned,
+      note: item.acknowledgment.note,
+      photoUrls: [...ackPhotoDataUrls],
+      created_at: new Date().toISOString(),
+    });
     saveComplaints(state.complaints);
   }
 
   showToast(
-    choice === "cleaned"
+    isCleaned
       ? `${item.id} marked as Cleaned & Verified and moved to History.`
-      : `${item.id} flagged as Not Cleaned. Kept in Ongoing.`
+      : `${item.id} reopened as Not Cleaned. Verification history preserved.`
   );
 
+  ackPhotoDataUrls = [];
   $("#ack-modal").hidden = true;
   state.ackTargetId = null;
   renderAll();
@@ -648,7 +697,10 @@ function createComplaintCard(c, compact = false) {
     ${ackPrompt}
     <div class="complaint-actions">
       <button class="btn btn-ack btn-sm" data-ack="${escapeHtml(c.id)}" type="button">
-        Acknowledge Cleanup
+        Verify Cleanup
+      </button>
+      <button class="btn btn-outline btn-sm" data-track="${escapeHtml(c.id)}" type="button">
+        Track &amp; Follow-up
       </button>
       <button class="btn btn-outline btn-sm" data-focus="${escapeHtml(c.id)}" type="button">
         Show on Map
@@ -658,6 +710,9 @@ function createComplaintCard(c, compact = false) {
   `;
 
   card.querySelector(`[data-draft="${c.id}"]`)?.addEventListener("click", () => openDraftModal(c.id));
+  card.querySelector(`[data-track="${c.id}"]`)?.addEventListener("click", () =>
+    openTrackModal({ complaint: c, user: authState.session?.user || null })
+  );
 
   card.querySelector(`[data-ack="${c.id}"]`).addEventListener("click", () => openAckModal(c.id));
   card.querySelector(`[data-focus="${c.id}"]`).addEventListener("click", () => {
@@ -779,7 +834,10 @@ function renderHistoryTableMarkup(items) {
         <td><span class="badge badge-${c.status}">${statusLabel(c.status)}</span></td>
         <td>${c.updatedAt}</td>
         <td>
-          <button class="btn btn-outline btn-sm" data-table-map="${c.id}" type="button">Map</button>
+          <div class="badge-group">
+            <button class="btn btn-outline btn-sm" data-table-track="${escapeHtml(c.id)}" type="button">Track</button>
+            <button class="btn btn-outline btn-sm" data-table-map="${escapeHtml(c.id)}" type="button">Map</button>
+          </div>
         </td>
       </tr>
     `
@@ -807,6 +865,12 @@ function renderHistoryTableMarkup(items) {
 function wireHistoryTableActions(container) {
   container.querySelectorAll("[data-table-map]").forEach((btn) => {
     btn.addEventListener("click", () => selectComplaint(btn.dataset.tableMap, true));
+  });
+  container.querySelectorAll("[data-table-track]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const comp = state.complaints.find((c) => c.id === btn.dataset.tableTrack);
+      if (comp) openTrackModal({ complaint: comp, user: authState.session?.user || null });
+    });
   });
 }
 
@@ -1599,7 +1663,17 @@ function setAuthView(view) {
   }
 }
 
+function showLandingPage() {
+  $("#app-shell").hidden = true;
+  $("#auth-screen").hidden = true;
+  const landing = $("#landing-page");
+  if (landing) landing.hidden = false;
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
 function showAuthScreen(view = "login") {
+  const landing = $("#landing-page");
+  if (landing) landing.hidden = true;
   $("#app-shell").hidden = true;
   $("#auth-screen").hidden = false;
   $("#auth-setup-banner").hidden = isAuthReady();
@@ -1607,6 +1681,8 @@ function showAuthScreen(view = "login") {
 }
 
 async function showAppShell(user = null) {
+  const landing = $("#landing-page");
+  if (landing) landing.hidden = true;
   $("#auth-screen").hidden = true;
   $("#app-shell").hidden = false;
 
@@ -1646,7 +1722,12 @@ async function showAppShell(user = null) {
   }
 
   ensureMapsInitialized();
+  const hashPage = window.location.hash.replace(/^#/, "");
+  if (PAGE_META[hashPage] && hashPage !== state.activePage) {
+    navigate(hashPage);
+  }
   renderAll();
+  refreshNotifications({ user, showToast });
 }
 
 function setBusy(btnSelector, busy, busyLabel, defaultLabel) {
@@ -1871,16 +1952,34 @@ function setupAuthEvents() {
     showToast("Password updated successfully.");
   });
 
-  // Sign Out
+  // Sign Out -> returns to public landing page
   $("#signout-btn").addEventListener("click", async () => {
     if (isAuthReady() && authState.session) {
       await logoutUser();
       authState.session = null;
-      showAuthScreen("login");
+      showLandingPage();
       showToast("Signed out.");
     } else {
       authState.previewMode = false;
-      showAuthScreen("login");
+      showLandingPage();
+    }
+  });
+
+  $("#auth-back-home-btn")?.addEventListener("click", () => showLandingPage());
+
+  // Optional after-cleanup photos in Verification Modal
+  $("#ack-photo-input")?.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []).slice(0, 3);
+    ackPhotoDataUrls = [];
+    for (const file of files) {
+      const url = await createThumbnailDataUrl(file);
+      if (url) ackPhotoDataUrls.push(url);
+    }
+    const prev = $("#ack-photo-preview");
+    if (prev) {
+      prev.innerHTML = ackPhotoDataUrls
+        .map((u) => `<img src="${escapeHtml(u)}" alt="Verification preview" />`)
+        .join("");
     }
   });
 }
@@ -1888,9 +1987,24 @@ function setupAuthEvents() {
 async function initAuthAndApp() {
   setupEvents();
   setupAuthEvents();
+  initLandingPage({ onOpenAuth: (mode) => showAuthScreen(mode) });
+  initNearbyFilters();
+  initNotificationsUI({
+    getUser: () => authState.session?.user || null,
+    showToast,
+    onOpenTrack: (code) => {
+      const comp = state.complaints.find((c) => c.id === code);
+      if (comp) openTrackModal({ complaint: comp, user: authState.session?.user || null });
+    },
+  });
+  initTrackingAndFollowupUI({
+    getUser: () => authState.session?.user || null,
+    showToast,
+    onLocalSave: () => saveComplaints(state.complaints),
+  });
 
   if (!isAuthReady()) {
-    showAuthScreen("login");
+    showLandingPage();
     return;
   }
 
@@ -1904,7 +2018,7 @@ async function initAuthAndApp() {
     if (session?.user) {
       showAppShell(session.user);
     } else if (!authState.previewMode) {
-      showAuthScreen("login");
+      showLandingPage();
     }
   });
 
@@ -1913,7 +2027,7 @@ async function initAuthAndApp() {
     authState.session = existing;
     showAppShell(existing.user);
   } else {
-    showAuthScreen("login");
+    showLandingPage();
   }
 }
 

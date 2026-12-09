@@ -3,14 +3,398 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CleanStreet — Roadside Garbage Complaint Dashboard</title>
+  <meta name="description" content="CleanStreet helps citizens report roadside garbage with photos and GPS, assess waste priority with AI-assisted detection, prepare complaints, and verify cleanup." />
+  <meta property="og:title" content="CleanStreet — Cleaner Streets Start With One Report" />
+  <meta property="og:description" content="Report roadside garbage with a photo and location, track complaint progress, and verify neighbourhood cleanup." />
+  <meta property="og:type" content="website" />
+  <title>CleanStreet — Cleaner Streets Start With One Report</title>
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./landing.css" />
 </head>
 <body>
+  <!-- PUBLIC LANDING PAGE (shown first to logged-out visitors) -->
+  <div class="landing-page" id="landing-page">
+    <!-- A. Navigation Bar -->
+    <header class="landing-nav" id="landing-nav">
+      <div class="landing-container landing-nav-inner">
+        <a href="#home" class="landing-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+              <circle cx="12" cy="10" r="2.5"/>
+            </svg>
+          </span>
+          <span>CleanStreet</span>
+        </a>
+
+        <button class="landing-menu-btn" id="landing-nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+
+        <nav class="landing-nav-links" id="landing-nav-links" aria-label="Primary navigation">
+          <a href="#home">Home</a>
+          <a href="#how-it-works">How It Works</a>
+          <a href="#features">Features</a>
+          <a href="#about">About</a>
+          <div class="landing-nav-cta">
+            <button class="btn btn-outline btn-sm btn-theme-toggle" data-theme-toggle type="button" aria-label="Toggle dark mode"></button>
+            <button class="btn btn-outline btn-sm" data-open-auth="login" type="button">Sign In</button>
+            <button class="btn btn-primary btn-sm" data-open-auth="register" type="button">Get Started</button>
+          </div>
+        </nav>
+      </div>
+    </header>
+
+    <!-- B. Hero Section -->
+    <section class="landing-hero" id="home">
+      <div class="landing-container hero-grid">
+        <div class="hero-copy">
+          <span class="hero-eyebrow">Civic Waste Reporting &amp; AI-Assisted Triage</span>
+          <h1>Cleaner Streets Start With One Report.</h1>
+          <p class="hero-lead">
+            Spot roadside garbage? Report it with a photo and location. CleanStreet uses AI-assisted
+            detection to help assess waste, prepare complaints, and track progress towards cleaner streets.
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-primary btn-lg" data-open-auth="register" type="button">Report a Problem</button>
+            <a class="btn btn-outline btn-lg" href="#how-it-works">Explore How It Works</a>
+          </div>
+          <div class="hero-highlights">
+            <span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              Works in any phone browser
+            </span>
+            <span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              GPS + Map pin accuracy
+            </span>
+            <span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              Citizen cleanup verification
+            </span>
+          </div>
+        </div>
+
+        <!-- Product Composition Visual -->
+        <div class="hero-composition" aria-label="CleanStreet product preview showing AI detection, GPS pinning, and tracking">
+          <div class="comp-topbar">
+            <span class="comp-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="comp-pill">Sample Report Preview</span>
+          </div>
+          <div class="comp-scene">
+            <div class="comp-road-line" aria-hidden="true"></div>
+            <div class="comp-mask-primary">
+              <span class="comp-scan" aria-hidden="true"></span>
+              <span class="comp-mask-label">AI Mask · Garbage Pile</span>
+            </div>
+            <div class="comp-mask-secondary">
+              <span class="comp-mask-label">Litter</span>
+            </div>
+            <div class="comp-gps-badge">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>
+              <span>GPS Locked · ±12 m</span>
+            </div>
+          </div>
+          <div class="comp-bottom-row">
+            <div class="comp-mini-card">
+              <strong>AI Assessment</strong>
+              <span>Priority ranked · Draft prepared</span>
+            </div>
+            <div class="comp-mini-card">
+              <strong>Live Tracking</strong>
+              <span>Submitted → Analysed → Filed</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- C. The Problem -->
+    <section class="landing-section landing-section-white" id="the-problem">
+      <div class="landing-container" data-reveal>
+        <div class="section-head">
+          <span class="section-kicker">The Problem</span>
+          <h2>Why roadside garbage piles stay unresolved</h2>
+          <p>Everyday citizens notice roadside waste first, yet reporting it through disconnected channels creates friction at every step.</p>
+        </div>
+        <div class="problem-grid">
+          <article class="problem-card">
+            <div class="problem-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </div>
+            <h3>Garbage goes unreported</h3>
+            <p>Long municipal forms and unclear portals discourage passers-by from reporting piles when they spot them.</p>
+          </article>
+          <article class="problem-card">
+            <div class="problem-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            </div>
+            <h3>Locations are hard to pinpoint</h3>
+            <p>Vague street descriptions make it difficult for ward teams to find the exact footpath, corner, or roadside spot.</p>
+          </article>
+          <article class="problem-card">
+            <div class="problem-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            </div>
+            <h3>Follow-up is frustrating</h3>
+            <p>Without a clear status timeline or cleanup verification step, citizens rarely know whether a complaint was resolved or closed prematurely.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- D. Introducing CleanStreet -->
+    <section class="landing-section" id="about">
+      <div class="landing-container intro-grid" data-reveal>
+        <div>
+          <span class="section-kicker">About CleanStreet</span>
+          <h2>One structured workflow connecting citizens, AI triage, and local cleanup</h2>
+          <p class="muted">
+            CleanStreet replaces scattered messages and unverified reports with a single, structured
+            process — from photographing a roadside pile to confirming it has been cleared.
+          </p>
+          <ul class="intro-points">
+            <li>
+              <span class="intro-check" aria-hidden="true">✓</span>
+              <span><strong>Evidence-first reporting:</strong> Citizens attach up to 4 site photos with automatic GPS, photo EXIF fallback, or a manual map pin.</span>
+            </li>
+            <li>
+              <span class="intro-check" aria-hidden="true">✓</span>
+              <span><strong>AI-assisted assessment:</strong> SAM 3 highlights waste regions, ranks priority consistently, and flags uncertain cases for review.</span>
+            </li>
+            <li>
+              <span class="intro-check" aria-hidden="true">✓</span>
+              <span><strong>Closed-loop accountability:</strong> Every complaint carries a clear progress timeline, nearby duplicate linking, and citizen cleanup confirmation.</span>
+            </li>
+          </ul>
+        </div>
+        <div class="intro-flow-card" aria-label="CleanStreet workflow overview">
+          <div class="flow-node">
+            <span class="flow-node-badge">1</span>
+            <div>
+              <strong>Citizen Photo &amp; Location</strong>
+              <span>Live camera or upload + verified GPS / OpenFreeMap pin</span>
+            </div>
+          </div>
+          <div class="flow-node flow-node-accent">
+            <span class="flow-node-badge">2</span>
+            <div>
+              <strong>SAM 3 AI Detection &amp; Triage</strong>
+              <span>Multi-photo masks, priority band, duplicate detection &amp; ward draft</span>
+            </div>
+          </div>
+          <div class="flow-node">
+            <span class="flow-node-badge">3</span>
+            <div>
+              <strong>Authority Filing &amp; Control Room</strong>
+              <span>Assisted portal/PDF filing or ward e-mail + municipal oversight</span>
+            </div>
+          </div>
+          <div class="flow-node flow-node-accent">
+            <span class="flow-node-badge">4</span>
+            <div>
+              <strong>Citizen Cleanup Verification</strong>
+              <span>Confirm cleaned (with optional photo) or reopen if waste remains</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- E. How It Works (5 Connected Steps) -->
+    <section class="landing-section landing-section-warm" id="how-it-works">
+      <div class="landing-container" data-reveal>
+        <div class="section-head section-head-center">
+          <span class="section-kicker">How It Works</span>
+          <h2>Five straightforward steps from photo to cleaner street</h2>
+          <p>Designed to take under a minute on a mobile browser while giving authorities everything they need to act.</p>
+        </div>
+        <div class="steps-track">
+          <button class="how-step active" type="button">
+            <span class="step-num">01</span>
+            <h3>Capture</h3>
+            <p>Take or upload up to 4 photographs of roadside garbage and add a short note.</p>
+          </button>
+          <button class="how-step" type="button">
+            <span class="step-num">02</span>
+            <h3>Locate</h3>
+            <p>Pinpoint the exact spot via browser GPS, photo EXIF metadata, or the interactive map.</p>
+          </button>
+          <button class="how-step" type="button">
+            <span class="step-num">03</span>
+            <h3>Analyse</h3>
+            <p>SAM 3 AI assists in detecting garbage regions and assessing priority across photos.</p>
+          </button>
+          <button class="how-step" type="button">
+            <span class="step-num">04</span>
+            <h3>Report</h3>
+            <p>Review a structured complaint draft with address, ward, and photos ready to file.</p>
+          </button>
+          <button class="how-step" type="button">
+            <span class="step-num">05</span>
+            <h3>Track</h3>
+            <p>Follow progress updates, add follow-up evidence, and verify once the area is cleaned.</p>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- F. Platform Features (7 Existing Capabilities) -->
+    <section class="landing-section landing-section-white" id="features">
+      <div class="landing-container" data-reveal>
+        <div class="section-head">
+          <span class="section-kicker">Platform Features</span>
+          <h2>Built around real capabilities that work end to end</h2>
+          <p>Every feature below is built into CleanStreet today for citizens and municipal administrators.</p>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </div>
+            <h3>Photo-based garbage reporting</h3>
+            <p>Capture live camera photos or upload up to 4 angles directly from your browser, plus attach follow-up evidence later.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>
+            </div>
+            <h3>GPS &amp; map-based location</h3>
+            <p>Automatic browser GPS with accuracy checks, JPEG EXIF fallback, nearby place search, and a fixed-pin map selector.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 9h6v6H9z"/></svg>
+            </div>
+            <h3>AI detection &amp; priority</h3>
+            <p>SAM 3 highlights garbage piles across photos, ranks priority from mask coverage and pile count, and flags uncertain spots.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            </div>
+            <h3>Structured complaint drafts</h3>
+            <p>Generates a clear complaint letter with coordinates, ward, and photos for PDF export, portal filing, or ward e-mail.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </div>
+            <h3>Complaint status tracking</h3>
+            <p>Follow a chronological progress timeline and receive in-app notifications for acknowledgements, filing, and updates.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+            </div>
+            <h3>Geographic complaint map</h3>
+            <p>Explore your reports and a privacy-safe Nearby Reports map powered by MapLibre + OpenFreeMap to support existing cases.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            </div>
+            <h3>Citizen cleanup verification</h3>
+            <p>Confirm when an area is genuinely cleaned (with optional after-cleanup photos) or reopen the report if garbage remains.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- G. Interactive Product Demonstration -->
+    <section class="landing-section" id="demo">
+      <div class="landing-container" data-reveal>
+        <div class="section-head section-head-center">
+          <span class="section-kicker">Product Demonstration</span>
+          <h2>See how a sample report moves through CleanStreet</h2>
+          <p>Step through an illustrative example to see what happens after a citizen submits a photo.</p>
+        </div>
+
+        <div class="demo-shell">
+          <div class="demo-header-bar">
+            <strong>CleanStreet Interactive Walkthrough</strong>
+            <span class="demo-disclaimer">Illustrative sample data · No real citizen information</span>
+          </div>
+
+          <div class="demo-stage-nav" role="tablist" aria-label="Demonstration stages">
+            <button class="demo-stage-btn active" data-demo-stage="0" type="button" role="tab" aria-selected="true">1. Photo Submitted</button>
+            <button class="demo-stage-btn" data-demo-stage="1" type="button" role="tab" aria-selected="false">2. Garbage Detected</button>
+            <button class="demo-stage-btn" data-demo-stage="2" type="button" role="tab" aria-selected="false">3. Location Identified</button>
+            <button class="demo-stage-btn" data-demo-stage="3" type="button" role="tab" aria-selected="false">4. Complaint Prepared</button>
+            <button class="demo-stage-btn" data-demo-stage="4" type="button" role="tab" aria-selected="false">5. Progress Tracked</button>
+          </div>
+
+          <div class="demo-body-grid">
+            <div class="demo-screen" id="demo-stage-visual"></div>
+            <div class="demo-info">
+              <h3 id="demo-stage-title">Photo submitted with brief note</h3>
+              <p id="demo-stage-desc">A citizen captures a roadside garbage pile directly in their phone browser and adds a short observation.</p>
+              <div class="demo-kv-list" id="demo-stage-kv"></div>
+              <div class="demo-controls">
+                <button class="btn btn-outline btn-sm" id="demo-prev-btn" type="button">← Previous</button>
+                <button class="btn btn-primary btn-sm" id="demo-next-btn" type="button">Next Stage →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- H. Final Call to Action -->
+    <section class="final-cta-section">
+      <div class="landing-container final-cta-inner" data-reveal>
+        <h2>Be Part of Cleaner Streets.</h2>
+        <p>One report can help bring attention to a problem in your neighbourhood. Start reporting roadside garbage with CleanStreet.</p>
+        <div class="hero-actions">
+          <button class="btn btn-ack btn-lg" data-open-auth="register" type="button">Get Started</button>
+          <button class="btn btn-outline-light btn-lg" data-open-auth="login" type="button">Sign In</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- I. Footer -->
+    <footer class="landing-footer">
+      <div class="landing-container">
+        <div class="landing-footer-grid">
+          <div class="landing-footer-brand">
+            <a href="#home" class="landing-brand">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
+                  <circle cx="12" cy="10" r="2.5"/>
+                </svg>
+              </span>
+              <span>CleanStreet</span>
+            </a>
+            <p>Citizen roadside garbage reporting, AI-assisted waste triage, complaint drafting, and cleanup verification.</p>
+          </div>
+          <nav class="landing-footer-links" aria-label="Footer navigation">
+            <a href="#home">Home</a>
+            <a href="#how-it-works">How It Works</a>
+            <a href="#features">Features</a>
+            <a href="#about">About</a>
+            <a href="#demo">Demo</a>
+            <button class="btn btn-link btn-sm" data-open-auth="login" type="button">Sign In</button>
+            <button class="btn btn-link btn-sm" data-open-auth="register" type="button">Get Started</button>
+          </nav>
+        </div>
+        <div class="landing-footer-bottom">
+          <span>© 2026 CleanStreet. Built for cleaner neighbourhoods.</span>
+          <span>Powered by OpenFreeMap, MapLibre &amp; SAM 3</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
   <!-- Authentication Screen (Supabase Email + Password & Initial OTP Verification) -->
   <div class="auth-screen" id="auth-screen" hidden>
     <div class="auth-card">
+      <div class="auth-top-bar">
+        <button class="btn btn-link btn-sm auth-back-home" id="auth-back-home-btn" type="button">← Back to Home</button>
+        <button class="btn btn-outline btn-sm btn-theme-toggle" data-theme-toggle type="button" aria-label="Toggle dark mode"></button>
+      </div>
       <div class="auth-brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -174,7 +558,11 @@
         </button>
         <button class="nav-item" data-page="map" type="button">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
-          <span>Complaint Map</span>
+          <span>My Map</span>
+        </button>
+        <button class="nav-item" data-page="nearby" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+          <span>Nearby Reports</span>
         </button>
       </nav>
 
@@ -212,6 +600,11 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <button class="btn btn-outline btn-theme-toggle" data-theme-toggle type="button" aria-label="Toggle dark mode"></button>
+          <button class="btn btn-outline btn-notif" id="open-notifications-btn" type="button" aria-label="Notifications" title="Notifications">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span class="notif-badge" id="notif-badge" hidden>0</span>
+          </button>
           <button class="btn btn-primary" id="open-new-complaint-btn" type="button">
             + Register Complaint
           </button>
@@ -322,6 +715,56 @@
             </div>
           </div>
         </section>
+
+        <!-- PAGE 5: NEARBY COMPLAINTS (PRIVACY-SAFE COMMUNITY MAP) -->
+        <section class="page" id="page-nearby">
+          <div class="toolbar">
+            <div class="nearby-filters">
+              <select id="nearby-filter-status" aria-label="Filter nearby by status">
+                <option value="all">All Statuses</option>
+                <option value="ongoing">Ongoing</option>
+                <option value="awaiting_ack">Awaiting Check</option>
+                <option value="reopened">Reopened</option>
+                <option value="resolved">Cleaned</option>
+              </select>
+              <select id="nearby-filter-priority" aria-label="Filter nearby by priority">
+                <option value="all">All Priorities</option>
+                <option value="high">High Priority</option>
+                <option value="medium">Medium Priority</option>
+                <option value="low">Low Priority</option>
+                <option value="not_rated">Needs Review</option>
+              </select>
+            </div>
+            <p class="muted small">Private citizen details and photos are never shown on the community map.</p>
+          </div>
+          <div class="map-page-layout">
+            <div class="panel map-sidebar-list">
+              <div class="panel-header">
+                <div>
+                  <h2>Nearby Reports</h2>
+                  <p class="muted">Support an existing report instead of duplicating it.</p>
+                </div>
+              </div>
+              <div class="map-complaint-picker" id="nearby-list"></div>
+            </div>
+            <div class="panel map-panel-large">
+              <div class="panel-header">
+                <div>
+                  <h2>Community Garbage Map</h2>
+                  <p class="muted">Click any marker to view status and add your support.</p>
+                </div>
+                <div class="map-legend">
+                  <span><i class="dot dot-high"></i>High</span>
+                  <span><i class="dot dot-medium"></i>Medium</span>
+                  <span><i class="dot dot-low"></i>Low</span>
+                  <span><i class="dot dot-not_rated"></i>Needs Review</span>
+                </div>
+              </div>
+              <div class="map-frame map-frame-tall" id="nearby-map-container"></div>
+              <div class="map-selected-card" id="nearby-selected-card"></div>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -353,10 +796,72 @@
         </div>
         <label class="field-label" for="ack-note">Optional note (e.g., partial cleanup, bin still overflowing)</label>
         <textarea id="ack-note" rows="3" placeholder="Add a short observation..."></textarea>
+        <div>
+          <label class="field-label" for="ack-photo-input">Optional after-cleanup / verification photo(s)</label>
+          <input id="ack-photo-input" type="file" accept="image/*" multiple />
+          <div class="followup-photos" id="ack-photo-preview"></div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close-modal="ack-modal" type="button">Cancel</button>
-        <button class="btn btn-primary" id="ack-submit-btn" type="button">Submit Acknowledgment</button>
+        <button class="btn btn-primary" id="ack-submit-btn" type="button">Submit Verification</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notifications Modal -->
+  <div class="modal-overlay" id="notifications-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="notif-modal-title">
+      <div class="modal-header">
+        <h3 id="notif-modal-title">Notifications</h3>
+        <button class="icon-close" data-close-modal="notifications-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="notif-toolbar">
+          <span class="muted small">Updates on acknowledgements, filing, status changes, and support.</span>
+          <button class="btn btn-outline btn-sm" id="mark-all-read-btn" type="button">Mark all as read</button>
+        </div>
+        <div class="notifications-list" id="notifications-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Complaint Tracking, Follow-up Evidence & Verification History Modal -->
+  <div class="modal-overlay" id="track-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="track-modal-title">
+      <div class="modal-header">
+        <h3 id="track-modal-title">Track Complaint</h3>
+        <button class="icon-close" data-close-modal="track-modal" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="track-summary-bar" id="track-modal-summary"></div>
+
+        <div class="track-section">
+          <h4>Progress Timeline</h4>
+          <div id="track-timeline-box"></div>
+        </div>
+
+        <div class="track-section">
+          <h4>Follow-up Evidence</h4>
+          <div id="track-followups-box"></div>
+          <form id="followup-form" class="followup-form">
+            <label class="field-label" for="followup-message">Add a follow-up update (original complaint stays untouched)</label>
+            <textarea id="followup-message" rows="2" placeholder="Describe any new change at the site..."></textarea>
+            <div class="followup-form-row">
+              <input id="followup-photo-input" type="file" accept="image/*" multiple />
+              <button class="btn btn-primary btn-sm" id="followup-submit-btn" type="submit">Add Follow-up Evidence</button>
+            </div>
+            <div class="followup-photos" id="followup-photo-preview"></div>
+          </form>
+        </div>
+
+        <div class="track-section">
+          <h4>Cleanup Verification History</h4>
+          <div id="track-verifications-box"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="track-modal" type="button">Close</button>
       </div>
     </div>
   </div>
