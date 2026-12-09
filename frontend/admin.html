@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>CleanStreet — Control Room</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="./admin.css" />
 </head>
 <body>
@@ -13,7 +14,7 @@
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/>
             <circle cx="12" cy="10" r="2.5"/>
           </svg>
@@ -27,7 +28,7 @@
       <h1 class="login-title">Administrator sign in</h1>
       <p class="login-hint">Authorised personnel only. Sessions are recorded against your admin account.</p>
 
-      <div class="alert" id="login-alert" hidden></div>
+      <div class="alert" id="login-alert" role="alert" hidden></div>
 
       <form id="admin-login-form" autocomplete="off">
         <label class="field-label" for="admin-username">Username</label>
@@ -43,7 +44,9 @@
 
   <!-- Admin dashboard -->
   <div class="admin-app" id="admin-app" hidden>
-    <aside class="admin-side">
+    <div class="side-backdrop" id="side-backdrop" hidden></div>
+
+    <aside class="admin-side" id="admin-side" aria-label="Control Room navigation">
       <div class="side-brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -51,56 +54,95 @@
             <circle cx="12" cy="10" r="2.5"/>
           </svg>
         </div>
-        <div>
+        <div class="side-brand-text">
           <span class="side-brand-name">CleanStreet</span>
           <span class="side-brand-sub">Control Room</span>
         </div>
+        <button class="side-close-btn" id="side-close" type="button" aria-label="Close navigation" title="Close menu">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
 
+      <div class="side-section-label">Management</div>
       <nav class="side-nav" id="side-nav">
         <button class="side-link active" data-view="overview" type="button">
-          <span class="side-ico">▦</span> Overview
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          </span>
+          <span class="side-link-text">Overview</span>
         </button>
         <button class="side-link" data-view="complaints" type="button">
-          <span class="side-ico">☷</span> All Complaints
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </span>
+          <span class="side-link-text">All Complaints</span>
+          <span class="side-count" id="nav-open-count" hidden>0</span>
+        </button>
+        <button class="side-link" data-view="map" type="button">
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+          </span>
+          <span class="side-link-text">Complaint Map</span>
         </button>
         <button class="side-link" data-view="users" type="button">
-          <span class="side-ico">◉</span> Citizens
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </span>
+          <span class="side-link-text">Citizens</span>
         </button>
         <button class="side-link" data-view="admins" type="button">
-          <span class="side-ico">⚿</span> Administrators
+          <span class="side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </span>
+          <span class="side-link-text">Administrators</span>
         </button>
       </nav>
 
       <div class="side-foot">
         <div class="side-admin">
           <span class="side-avatar" id="admin-avatar">A</span>
-          <div>
+          <div class="side-admin-info">
             <div class="side-admin-name" id="admin-name">—</div>
             <div class="side-admin-role">Administrator</div>
           </div>
         </div>
-        <button class="btn btn-outline btn-sm btn-block" id="admin-signout" type="button">Sign out</button>
+        <button class="btn btn-outline btn-sm btn-block" id="admin-signout" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          Sign out
+        </button>
       </div>
     </aside>
 
     <main class="admin-main">
       <header class="admin-top">
-        <div>
-          <h1 id="view-title">Overview</h1>
-          <span class="muted" id="view-sub">City-wide complaint monitoring</span>
+        <div class="admin-top-left">
+          <button class="menu-btn" id="side-toggle" type="button" aria-label="Open navigation" title="Open menu">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 id="view-title">Overview</h1>
+            <p class="page-sub muted" id="view-sub">City-wide complaint monitoring</p>
+          </div>
         </div>
-        <div class="top-right" id="top-right"></div>
+        <div class="top-right" id="top-right">
+          <button class="btn btn-outline btn-sm" id="refresh-view-btn" type="button" title="Refresh data">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Refresh
+          </button>
+        </div>
       </header>
 
-      <div class="alert" id="app-alert" hidden></div>
+      <div class="alert" id="app-alert" role="alert" hidden></div>
 
       <section class="view" id="view-overview">
         <div class="stat-grid" id="stat-grid"></div>
         <div class="panel">
           <div class="panel-head">
-            <h2>Latest complaints</h2>
-            <button class="btn btn-outline btn-sm" data-goto="complaints" type="button">View all</button>
+            <div>
+              <h2>Latest complaints</h2>
+              <p class="panel-sub muted">Most recently submitted citizen reports across all wards</p>
+            </div>
+            <button class="btn btn-outline btn-sm" data-goto="complaints" type="button">View all →</button>
           </div>
           <div class="table-wrap"><table class="table" id="recent-table"></table></div>
         </div>
@@ -108,11 +150,20 @@
 
       <section class="view" id="view-complaints" hidden>
         <div class="panel">
-          <div class="panel-head">
-            <h2>All complaints</h2>
+          <div class="panel-head panel-head-stack">
+            <div class="panel-head-row">
+              <div>
+                <h2>All complaints</h2>
+                <p class="panel-sub muted" id="complaints-sub">Click any row to inspect photos, AI analysis, and update status</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="clear-filters-btn" type="button" hidden>Clear filters</button>
+            </div>
             <div class="filters">
-              <input id="complaint-search" type="search" placeholder="Search code, address, ward…" />
-              <select id="filter-status">
+              <div class="search-field">
+                <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="complaint-search" type="search" placeholder="Search code, address, ward…" aria-label="Search complaints" />
+              </div>
+              <select id="filter-status" aria-label="Filter by status">
                 <option value="">Any status</option>
                 <option value="ongoing">Ongoing</option>
                 <option value="awaiting_ack">Awaiting ack</option>
@@ -120,14 +171,14 @@
                 <option value="resolved">Resolved</option>
                 <option value="closed_unverified">Closed</option>
               </select>
-              <select id="filter-priority">
+              <select id="filter-priority" aria-label="Filter by priority">
                 <option value="">Any priority</option>
                 <option value="high">High</option>
                 <option value="medium">Medium</option>
                 <option value="low">Low</option>
                 <option value="not_rated">Needs review</option>
               </select>
-              <select id="filter-draft">
+              <select id="filter-draft" aria-label="Filter by draft status">
                 <option value="">Any draft</option>
                 <option value="draft">Draft</option>
                 <option value="approved">Approved</option>
@@ -140,9 +191,63 @@
         </div>
       </section>
 
+      <section class="view" id="view-map" hidden>
+        <div class="panel">
+          <div class="panel-head panel-head-stack">
+            <div class="panel-head-row">
+              <div>
+                <h2>Geographic complaint monitor</h2>
+                <p class="panel-sub muted" id="map-summary">Click any marker to open full complaint details, or click a cluster to zoom in.</p>
+              </div>
+              <div class="map-head-actions">
+                <button class="btn btn-outline btn-sm" id="map-fit-btn" type="button">Fit all pins</button>
+                <button class="btn btn-ghost btn-sm" id="map-clear-filters-btn" type="button" hidden>Clear filters</button>
+              </div>
+            </div>
+            <div class="filters">
+              <select id="map-filter-status" aria-label="Filter map by status">
+                <option value="">Any status</option>
+                <option value="ongoing">Ongoing</option>
+                <option value="awaiting_ack">Awaiting ack</option>
+                <option value="reopened">Reopened</option>
+                <option value="resolved">Resolved</option>
+                <option value="closed_unverified">Closed</option>
+              </select>
+              <select id="map-filter-priority" aria-label="Filter map by priority">
+                <option value="">Any priority</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+                <option value="not_rated">Needs review</option>
+              </select>
+              <select id="map-filter-ward" aria-label="Filter map by ward">
+                <option value="">All wards</option>
+              </select>
+              <div class="map-legend">
+                <span><i class="legend-dot dot-high"></i>High</span>
+                <span><i class="legend-dot dot-medium"></i>Medium</span>
+                <span><i class="legend-dot dot-low"></i>Low</span>
+                <span><i class="legend-dot dot-review"></i>Needs review</span>
+                <span><i class="legend-dot dot-cluster"></i>Cluster</span>
+              </div>
+            </div>
+          </div>
+          <div class="admin-map-frame" id="admin-map-container"></div>
+        </div>
+      </section>
+
       <section class="view" id="view-users" hidden>
         <div class="panel">
-          <div class="panel-head"><h2>Citizens</h2><span class="muted" id="users-count"></span></div>
+          <div class="panel-head">
+            <div>
+              <h2>Citizens</h2>
+              <p class="panel-sub muted" id="users-count">Registered citizen accounts</p>
+            </div>
+            <div class="search-field search-field-sm">
+              <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="user-search" type="search" placeholder="Filter by email…" aria-label="Filter citizens by email" />
+            </div>
+          </div>
           <div class="table-wrap"><table class="table" id="users-table"></table></div>
         </div>
       </section>
@@ -150,20 +255,30 @@
       <section class="view" id="view-admins" hidden>
         <div class="grid-2">
           <div class="panel">
-            <div class="panel-head"><h2>Administrators</h2></div>
+            <div class="panel-head">
+              <div>
+                <h2>Administrators</h2>
+                <p class="panel-sub muted" id="admins-count">Accounts with Control Room access</p>
+              </div>
+            </div>
             <div class="table-wrap"><table class="table" id="admins-table"></table></div>
           </div>
           <div class="panel">
-            <div class="panel-head"><h2>Add new administrator</h2></div>
-            <div class="alert" id="admin-form-alert" hidden></div>
+            <div class="panel-head">
+              <div>
+                <h2>Add new administrator</h2>
+                <p class="panel-sub muted">Grant Control Room access to another municipal officer</p>
+              </div>
+            </div>
+            <div class="alert" id="admin-form-alert" role="alert" hidden></div>
             <form id="add-admin-form" autocomplete="off">
               <label class="field-label" for="new-admin-user">Username</label>
               <input id="new-admin-user" type="text" required minlength="3" placeholder="e.g. ward84admin" />
               <label class="field-label" for="new-admin-pass">Password</label>
               <input id="new-admin-pass" type="password" required minlength="10" placeholder="At least 10 characters" />
-              <button class="btn btn-primary btn-block" type="submit">Create administrator</button>
+              <button class="btn btn-primary btn-block" id="add-admin-submit" type="submit">Create administrator</button>
             </form>
-            <p class="muted small">New administrators sign in on this page with the username and password you set here.</p>
+            <p class="muted small form-note">New administrators sign in at this Control Room URL with the credentials you set here.</p>
           </div>
         </div>
       </section>
@@ -172,20 +287,25 @@
 
   <!-- Complaint detail -->
   <div class="modal" id="detail-modal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="detail-title">
       <div class="modal-head">
-        <h2 id="detail-title">Complaint</h2>
-        <button class="icon-btn" id="detail-close" type="button" aria-label="Close">✕</button>
+        <div class="modal-head-title">
+          <h2 id="detail-title">Complaint</h2>
+        </div>
+        <button class="icon-btn" id="detail-close" type="button" aria-label="Close" title="Close (Esc)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body" id="detail-body"></div>
       <div class="modal-foot" id="detail-foot"></div>
     </div>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="./env.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script type="module" src="./admin.js"></script>
 </body>
 </html>

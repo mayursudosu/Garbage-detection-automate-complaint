@@ -35,6 +35,40 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-09 — Added Admin Delete Complaint (DB RPC + Storage cleanup + UI confirmation)
+- **Changes**:
+  - Added token-verified `public.admin_delete_complaint(p_token, p_code)` RPC to `backend/supabase_schema.sql` that deletes a spam/abusive complaint (cascading its `complaint_events`) and returns all associated photo/overlay/mask storage paths.
+  - Added `POST /admin-api/delete-photos` to `serve_frontend.py` (verifies admin token via `admin_whoami` before deleting objects from the private `complaint-photo` bucket with the service-role key).
+  - Added a red **Delete** button with confirmation dialog to the Complaint Detail Modal in `frontend/admin.js`, refreshing Overview/Complaints/Map and updating the open-case badge.
+  - Updated `backend/tests/test_audit.py` and verified `python3 -m pytest -q` (`124 passed`), `node --check frontend/admin.js`, and `py_compile serve_frontend.py`.
+- **Simple summary**: Admins can now permanently delete spam or troll complaints right from the complaint detail modal (with a confirmation popup so nothing is deleted by mistake). Deleting a complaint also removes its stored photos and AI masks from Supabase Storage so junk uploads don't waste your free storage quota.
+
+### 2026-12-09 — Added Admin Activity Timeline & Audit Log + Admin Complaint Map
+- **Changes**:
+  - **Immutable Audit Log (`backend/supabase_schema.sql`)**: Added append-only `public.complaint_events` table (RLS enabled, revoked from `anon`/`authenticated`, guarded by `trg_complaint_events_immutable` blocking `UPDATE` and direct `DELETE`), automatic server-side trigger `trg_complaints_audit_log` logging every complaint transition (submission, AI processing start/complete/fail/requeue, duplicate linking, draft generation/approval/edit/filing, authority e-mail queue/send/fail/skip, citizen cleanup acknowledgement, and admin/citizen status changes with server timestamps), idempotent backfill for pre-existing complaints, and token-verified RPCs `admin_acknowledge_complaint` and `admin_list_complaint_events` (plus `app.admin_actor` tracking in `admin_set_status`).
+  - **Backend Helper & Tests**: Added `backend/services/audit.py` and `backend/tests/test_audit.py` (8 new tests).
+  - **Admin Complaint Map (`frontend/admin.html`, `admin.css`, `admin.js`)**: Added a dedicated **Complaint Map** page powered by **MapLibre + OpenFreeMap** with native GeoJSON clustering, priority-colored markers, Status/Priority/Ward filters, "Fit all pins", offline SVG fallback, and marker-click opening the complaint detail modal.
+  - **Complete Complaint Details Modal**: Consolidated citizen info, all photos & per-photo AI overlays, per-photo analysis, citizen cleanup acknowledgement, complaint draft & review flags, filing & authority e-mail details, duplicate links, inline **Admin Acknowledge** action, status actions, and the chronological **Activity Timeline & Audit Log**.
+  - **Verified**: `python3 -m pytest -q` (`124 passed`), `node --check frontend/admin.js`, `py_compile`, and HTTP 200 smoke test across `/meisadmin`, `/meisadmin/`, `/admin.css`, `/admin.js`, `/env.js`.
+- **Simple summary**: Every complaint now has a permanent, tamper-proof activity log that automatically records everything from submission and AI detection to authority e-mails, citizen cleanup checks, and admin actions—shown as a clean timeline inside the complaint detail modal alongside an Admin Acknowledge button. We also added a dedicated **Complaint Map** page to the Admin Control Room with MapLibre + OpenFreeMap clustering and status/priority/ward filters where clicking any pin opens the full complaint details.
+
+### 2026-12-09 — Polished CleanStreet Admin Control Room UI/UX (`frontend/admin.*`)
+- **Changes**:
+  - Updated `frontend/admin.html`, `frontend/admin.css`, and `frontend/admin.js` without modifying any backend logic, database schema, auth/RPC contracts, or citizen app files.
+  - **Sidebar & Responsive Shell**: Replaced Unicode nav glyphs with uniform SVG icons, added a live open-complaints count pill, refined the bottom admin profile card, and replaced the tall mobile stacked sidebar with a slide-over mobile drawer + backdrop.
+  - **Overview & Stat Cards**: Upgraded the 4 KPI cards (Citizens, Complaints, Open Cases, High Priority) with SVG icons, tabular numerals, resolution-rate breakdown, and keyboard/click drill-down to the corresponding filtered view.
+  - **Tables & Complaints Management**: Fixed unstyled draft badges (`.badge-draft`, `.badge-approved`, `.badge-filed`), added ellipsis truncation + tooltips for long addresses/wards, added loading spinners & helpful empty states, added a header **Refresh** button, added a **Clear filters** button (also clears citizen drill-down), and added email search on the Citizens page plus role badges on Administrators.
+  - Verified with `node --check frontend/admin.js`, `py_compile serve_frontend.py`, and an HTTP 200 smoke test across `/meisadmin`, `/meisadmin/`, `/admin.css`, `/admin.js`, and `/env.js`.
+- **Simple summary**: We gave the Admin Control Room a clean SaaS-style visual polish while keeping your exact forest-green and cream palette and all existing backend/auth features untouched. It now has crisp SVG icons, clickable stat cards, fixed draft status badges, truncated long addresses with tooltips, loading and empty states, citizen email filtering, a Refresh button, and a proper slide-out sidebar on phones and tablets.
+
+### 2026-12-09 — Fixed admin login edge cases (`/meisadmin/`, case-insensitive username, CDN guard)
+- **Changes**:
+  - Updated `admin_authenticate` and `admin_create_admin` in `backend/supabase_schema.sql` to match/store usernames case-insensitively (`lower(trim(...))`) so case or space typos don't cause `"Invalid username or password."`.
+  - Updated `serve_frontend.py` so both `/meisadmin` and `/meisadmin/` serve `admin.html`.
+  - Added a `window.supabase?.createClient` guard in `frontend/admin.js` so CDN load failures show a readable error instead of crashing the login form.
+  - Verified with `node --check frontend/admin.js` and `python3 -m py_compile serve_frontend.py`.
+- **Simple summary**: Diagnosed the admin `"Invalid username or password."` error (missing/case-mismatched admin seed row in Supabase), made admin usernames case-insensitive, fixed `/meisadmin/` with a trailing slash, and stopped `admin.js` from silently crashing if the Supabase CDN script fails to load.
+
 ### 2026-12-07 — Automatic e-mail of complaint drafts to the authority
 - **Changes**:
   - **Mailer** (`backend/services/mailer.py`, new): SMTP sender (STARTTLS on 587, SSL on 465, e.g. Gmail app password), ward → officer e-mail directory (`WARD_EMAILS_PATH` JSON + `DEFAULT_AUTHORITY_EMAIL`), message builder that attaches the photos and AI overlay under a size cap. **Test mode on by default**: everything goes to `MAIL_TEST_RECIPIENT` with a `[TEST]` subject.
