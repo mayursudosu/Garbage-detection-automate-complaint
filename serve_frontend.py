@@ -44,7 +44,7 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path == "/meisadmin":
+        if path.rstrip("/") == "/meisadmin":
             # Hidden admin portal entry point (not linked from anywhere in the app)
             self.path = "/admin.html"
         if path == "/env.js":
@@ -63,7 +63,8 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/admin-api/sign-photos":
+        route = self.path.split("?", 1)[0]
+        if route not in ("/admin-api/sign-photos", "/admin-api/delete-photos"):
             self.send_error(404)
             return
         try:
@@ -81,7 +82,7 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
             service = env.get("SUPABASE_SERVICE_ROLE_KEY", "")
             bucket = env.get("SUPABASE_STORAGE_BUCKET", "complaint-photo")
             if not (url and anon and service):
-                return self._json(500, {"error": "Photo signing is not configured (need SUPABASE_SERVICE_ROLE_KEY in backend/.env)."})
+                return self._json(500, {"error": "Admin storage API is not configured (need SUPABASE_SERVICE_ROLE_KEY in .env)."})
 
             # 1. Verify the admin session token (raises -> HTTP error if invalid/expired).
             try:
@@ -89,7 +90,16 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
             except urllib.error.HTTPError:
                 return self._json(401, {"error": "Admin session expired or invalid."})
             if not paths:
-                return self._json(200, {"urls": {}})
+                return self._json(200, {"urls": {}} if route == "/admin-api/sign-photos" else {"deleted": 0})
+
+            if route == "/admin-api/delete-photos":
+                _supabase_request(
+                    f"{url}/storage/v1/object/{bucket}",
+                    service,
+                    {"prefixes": paths},
+                    method="DELETE",
+                )
+                return self._json(200, {"deleted": len(paths)})
 
             # 2. Sign with the service-role key, which never leaves this server.
             signed = _supabase_post(
@@ -104,7 +114,7 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
             }
             return self._json(200, {"urls": urls})
         except (ValueError, urllib.error.URLError) as exc:
-            return self._json(502, {"error": f"Signing failed: {exc}"})
+            return self._json(502, {"error": f"Storage request failed: {exc}"})
 
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -116,11 +126,11 @@ class CleanStreetHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def _supabase_post(url: str, key: str, payload: dict):
+def _supabase_request(url: str, key: str, payload: dict, method: str = "POST"):
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        method="POST",
+        method=method,
         headers={
             "apikey": key,
             "Authorization": f"Bearer {key}",
@@ -129,6 +139,10 @@ def _supabase_post(url: str, key: str, payload: dict):
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read() or b"null")
+
+
+def _supabase_post(url: str, key: str, payload: dict):
+    return _supabase_request(url, key, payload, method="POST")
 
 
 def main() -> None:

@@ -365,7 +365,7 @@ declare
   v_token text;
   v_expires timestamptz := now() + interval '8 hours';
 begin
-  select * into a from public.admins where username = p_username;
+  select * into a from public.admins where lower(username) = lower(trim(coalesce(p_username, '')));
 
   if not found then
     -- Spend the same bcrypt time as a real check so usernames can't be probed by timing.
@@ -439,7 +439,7 @@ begin
     raise exception 'Password must be at least 10 characters';
   end if;
   insert into public.admins (username, password_hash)
-  values (trim(p_new_username), crypt(p_new_password, gen_salt('bf')))
+  values (lower(trim(p_new_username)), crypt(p_new_password, gen_salt('bf')))
   on conflict (username) do nothing;
   return found;
 end;
@@ -517,8 +517,14 @@ language plpgsql
 security definer
 set search_path = public, extensions
 as $$
+declare
+  v_admin_id uuid;
+  v_admin_name text;
 begin
-  perform public.admin_check_actor(p_token);
+  v_admin_id := public.admin_check_actor(p_token);
+  select username into v_admin_name from public.admins where id = v_admin_id;
+  perform set_config('app.admin_actor', coalesce(v_admin_name, 'admin'), true);
+
   if p_new_status not in ('ongoing', 'awaiting_ack', 'reopened', 'resolved', 'closed_unverified') then
     raise exception 'Invalid status %', p_new_status;
   end if;
@@ -538,6 +544,435 @@ begin
 end;
 $$;
 
+-- 5. Complaint Activity Timeline & Immutable Audit Log
+create table if not exists public.complaint_events (
+  id uuid primary key default gen_random_uuid(),
+  complaint_id uuid not null references public.complaints(id) on delete cascade,
+  event_type text not null,
+  actor_type text not null check (actor_type in ('citizen', 'admin', 'worker', 'system')),
+  actor_label text not null default 'System',
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_complaint_events_complaint_time
+  on public.complaint_events (complaint_id, created_at asc);
+
+alter table public.complaint_events enable row level security;
+revoke all on public.complaint_events from anon, authenticated;
+
+-- Prevent unauthorized modification or deletion of audit logs.
+-- (Allows ON DELETE CASCADE only when the parent complaint itself is being deleted.)
+create or replace function public.prevent_complaint_event_mutation()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'UPDATE' then
+    raise exception 'complaint_events audit log is append-only and cannot be modified';
+  end if;
+  if tg_op = 'DELETE' then
+    if exists (select 1 from public.complaints where id = old.complaint_id) then
+      raise exception 'complaint_events audit log entries cannot be deleted';
+    end if;
+    return old;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists trg_complaint_events_immutable on public.complaint_events;
+create trigger trg_complaint_events_immutable
+before update or delete on public.complaint_events
+for each row execute function public.prevent_complaint_event_mutation();
+
+-- Automatic server-side audit logging for every complaint lifecycle transition.
+create or replace function public.log_complaint_audit_events()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_admin_actor text := nullif(current_setting('app.admin_actor', true), '');
+  v_actor_type text;
+  v_actor_label text;
+  v_photo_count integer;
+begin
+  if tg_op = 'INSERT' then
+    v_photo_count := case
+      when jsonb_typeof(coalesce(new.photo_paths, '[]'::jsonb)) = 'array'
+           and jsonb_array_length(coalesce(new.photo_paths, '[]'::jsonb)) > 0
+        then jsonb_array_length(new.photo_paths)
+      when new.photo_path is not null then 1
+      else 0
+    end;
+    insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+    values (
+      new.id,
+      'complaint_submitted',
+      'citizen',
+      'Citizen',
+      jsonb_build_object(
+        'code', new.code,
+        'photo_count', v_photo_count,
+        'location_source', coalesce(new.location->>'source', 'unknown'),
+        'lat', new.lat,
+        'lon', new.lon
+      )
+    );
+    return new;
+  end if;
+
+  -- AI processing transitions
+  if new.processing_status is distinct from old.processing_status then
+    if new.processing_status = 'processing' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'ai_processing_started',
+        'worker',
+        'AI Worker',
+        jsonb_build_object('attempt', new.processing_attempts)
+      );
+    elsif new.processing_status = 'completed' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'ai_processing_completed',
+        'worker',
+        'AI Worker',
+        jsonb_build_object(
+          'garbage_detected', new.garbage_detected,
+          'reportable_garbage', new.reportable_garbage,
+          'priority', new.priority,
+          'pile_count', coalesce((new.ai_result->>'pile_count')::int, 0),
+          'needs_review', new.needs_review
+        )
+      );
+    elsif new.processing_status = 'failed' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'ai_processing_failed',
+        'worker',
+        'AI Worker',
+        jsonb_build_object('error', coalesce(new.processing_error, 'Unknown error'), 'attempt', new.processing_attempts)
+      );
+    elsif new.processing_status = 'pending' and old.processing_status = 'processing' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'ai_processing_requeued',
+        'worker',
+        'AI Worker',
+        jsonb_build_object('attempt', new.processing_attempts)
+      );
+    end if;
+  end if;
+
+  -- Duplicate detection
+  if new.duplicate_of is distinct from old.duplicate_of and new.duplicate_of is not null then
+    insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+    values (
+      new.id,
+      'duplicate_linked',
+      'worker',
+      'AI Worker',
+      jsonb_build_object(
+        'duplicate_of_code', new.duplicate_of_code,
+        'distance_m', new.duplicate_distance_m
+      )
+    );
+  end if;
+
+  -- Draft & filing updates
+  if new.draft_status is distinct from old.draft_status then
+    if new.draft_status = 'draft' and old.draft_status = 'none' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'draft_generated',
+        'worker',
+        'AI Worker',
+        jsonb_build_object(
+          'ward', new.ward,
+          'needs_review', coalesce((new.complaint_draft->>'needs_review')::boolean, false)
+        )
+      );
+    elsif new.draft_status = 'approved' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'draft_approved',
+        'citizen',
+        'Citizen',
+        jsonb_build_object('ward', new.ward)
+      );
+    elsif new.draft_status = 'draft' and old.draft_status = 'approved' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'draft_edited',
+        'citizen',
+        'Citizen',
+        jsonb_build_object('note', 'Draft edited after approval; returned to draft.')
+      );
+    elsif new.draft_status = 'filed' then
+      v_actor_type := case
+        when coalesce(new.complaint_draft->'filing'->>'channel', '') = 'auto-email' then 'worker'
+        else 'citizen'
+      end;
+      v_actor_label := case when v_actor_type = 'worker' then 'AI Worker' else 'Citizen' end;
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'complaint_filed',
+        v_actor_type,
+        v_actor_label,
+        jsonb_build_object(
+          'channel', coalesce(new.complaint_draft->'filing'->>'channel', 'manual'),
+          'reference', new.complaint_draft->'filing'->>'reference',
+          'to', new.complaint_draft->'filing'->>'to'
+        )
+      );
+    end if;
+  end if;
+
+  -- Authority e-mail events
+  if new.email_status is distinct from old.email_status then
+    if new.email_status = 'queued' then
+      v_actor_type := case when current_user in ('anon', 'authenticated') then 'citizen' else 'worker' end;
+      v_actor_label := case when v_actor_type = 'citizen' then 'Citizen' else 'AI Worker' end;
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'email_queued',
+        v_actor_type,
+        v_actor_label,
+        jsonb_build_object('attempt', new.email_attempts)
+      );
+    elsif new.email_status = 'sent' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'email_sent',
+        'worker',
+        'AI Worker',
+        jsonb_build_object(
+          'to', new.email_to,
+          'intended_to', new.email_intended_to,
+          'test_mode', coalesce(new.email_test_mode, false),
+          'message_id', new.email_message_id
+        )
+      );
+    elsif new.email_status = 'failed' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'email_failed',
+        'worker',
+        'AI Worker',
+        jsonb_build_object('error', new.email_error, 'attempts', new.email_attempts)
+      );
+    elsif new.email_status = 'skipped' then
+      insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+      values (
+        new.id,
+        'email_skipped',
+        'worker',
+        'AI Worker',
+        jsonb_build_object('reason', new.email_error)
+      );
+    end if;
+  end if;
+
+  -- Citizen cleanup acknowledgement
+  if new.acknowledgment is distinct from old.acknowledgment and new.acknowledgment is not null then
+    insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+    values (
+      new.id,
+      'citizen_acknowledged',
+      'citizen',
+      'Citizen',
+      jsonb_build_object(
+        'cleaned', coalesce((new.acknowledgment->>'cleaned')::boolean, false),
+        'note', new.acknowledgment->>'note'
+      )
+    );
+  end if;
+
+  -- Status change (admin vs citizen/system)
+  if new.status is distinct from old.status then
+    if v_admin_actor is not null then
+      v_actor_type := 'admin';
+      v_actor_label := v_admin_actor;
+    elsif current_user in ('anon', 'authenticated') then
+      v_actor_type := 'citizen';
+      v_actor_label := 'Citizen';
+    else
+      v_actor_type := 'system';
+      v_actor_label := 'System';
+    end if;
+    insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+    values (
+      new.id,
+      case when v_actor_type = 'admin' then 'admin_status_changed' else 'status_changed' end,
+      v_actor_type,
+      v_actor_label,
+      jsonb_build_object(
+        'from_status', old.status,
+        'to_status', new.status,
+        'authority_note', new.authority_note
+      )
+    );
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_complaints_audit_log on public.complaints;
+create trigger trg_complaints_audit_log
+after insert or update on public.complaints
+for each row execute function public.log_complaint_audit_events();
+
+-- Backfill an initial submission event for pre-existing complaints with no history yet.
+insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details, created_at)
+select
+  c.id,
+  'complaint_submitted',
+  'citizen',
+  'Citizen',
+  jsonb_build_object('code', c.code, 'location_source', coalesce(c.location->>'source', 'unknown')),
+  c.created_at
+from public.complaints c
+where not exists (select 1 from public.complaint_events e where e.complaint_id = c.id);
+
+-- Admin RPC: explicitly record an administrator acknowledgement / note on a complaint.
+create or replace function public.admin_acknowledge_complaint(
+  p_token text, p_code text, p_note text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_admin_id uuid;
+  v_admin_name text;
+  v_complaint_id uuid;
+  v_clean_note text := nullif(trim(coalesce(p_note, '')), '');
+begin
+  v_admin_id := public.admin_check_actor(p_token);
+  select username into v_admin_name from public.admins where id = v_admin_id;
+  select id into v_complaint_id from public.complaints where code = p_code;
+  if v_complaint_id is null then
+    return false;
+  end if;
+
+  if v_clean_note is not null then
+    update public.complaints
+    set authority_note = v_clean_note
+    where id = v_complaint_id;
+  end if;
+
+  insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+  values (
+    v_complaint_id,
+    'admin_acknowledged',
+    'admin',
+    coalesce(v_admin_name, 'admin'),
+    jsonb_build_object('code', p_code, 'note', coalesce(v_clean_note, 'Reviewed and acknowledged by administrator.'))
+  );
+  return true;
+end;
+$$;
+
+-- Admin RPC: fetch complete chronological activity timeline for a complaint.
+create or replace function public.admin_list_complaint_events(p_token text, p_complaint_id uuid)
+returns table (
+  event_id uuid,
+  complaint_id uuid,
+  event_type text,
+  actor_type text,
+  actor_label text,
+  details jsonb,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public.admin_check_actor(p_token);
+  return query
+  select e.id, e.complaint_id, e.event_type, e.actor_type, e.actor_label, e.details, e.created_at
+  from public.complaint_events e
+  where e.complaint_id = p_complaint_id
+  order by e.created_at asc, e.id asc;
+end;
+$$;
+
+-- Admin RPC: permanently delete a spam/invalid complaint and return its storage paths for cleanup.
+create or replace function public.admin_delete_complaint(p_token text, p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_row public.complaints%rowtype;
+  v_paths jsonb := '[]'::jsonb;
+begin
+  perform public.admin_check_actor(p_token);
+  select * into v_row from public.complaints where code = p_code;
+  if not found then
+    return jsonb_build_object('deleted', false, 'storage_paths', '[]'::jsonb);
+  end if;
+
+  -- Collect photo & AI artifact paths so the server can clean up private storage too.
+  if jsonb_typeof(coalesce(v_row.photo_paths, '[]'::jsonb)) = 'array' then
+    v_paths := v_paths || v_row.photo_paths;
+  end if;
+  if v_row.photo_path is not null then
+    v_paths := v_paths || jsonb_build_array(v_row.photo_path);
+  end if;
+  if v_row.ai_result is not null then
+    if v_row.ai_result ? 'overlay_remote_path' and v_row.ai_result->>'overlay_remote_path' is not null then
+      v_paths := v_paths || jsonb_build_array(v_row.ai_result->>'overlay_remote_path');
+    end if;
+    if jsonb_typeof(coalesce(v_row.ai_result->'photos', '[]'::jsonb)) = 'array' then
+      v_paths := v_paths || coalesce(
+        (select jsonb_agg(p->>'overlay_remote_path')
+         from jsonb_array_elements(v_row.ai_result->'photos') p
+         where p->>'overlay_remote_path' is not null),
+        '[]'::jsonb
+      );
+    end if;
+    if jsonb_typeof(coalesce(v_row.ai_result->'detections', '[]'::jsonb)) = 'array' then
+      v_paths := v_paths || coalesce(
+        (select jsonb_agg(d->>'mask_remote_path')
+         from jsonb_array_elements(v_row.ai_result->'detections') d
+         where d->>'mask_remote_path' is not null),
+        '[]'::jsonb
+      );
+    end if;
+  end if;
+
+  delete from public.complaints where id = v_row.id;
+
+  return jsonb_build_object(
+    'deleted', true,
+    'code', v_row.code,
+    'storage_paths', coalesce(
+      (select jsonb_agg(distinct elem) from jsonb_array_elements_text(v_paths) elem where elem is not null and elem <> ''),
+      '[]'::jsonb
+    )
+  );
+end;
+$$;
+
 -- Functions are executable by PUBLIC by default: revoke, then grant only the
 -- portal's entry points. admin_check_actor stays internal.
 revoke execute on function public.admin_check_actor(text) from public, anon, authenticated;
@@ -549,6 +984,9 @@ revoke execute on function public.admin_list_admins(text) from public;
 revoke execute on function public.admin_list_users(text, uuid) from public;
 revoke execute on function public.admin_list_complaints(text, uuid, text) from public;
 revoke execute on function public.admin_set_status(text, text, text, text) from public;
+revoke execute on function public.admin_acknowledge_complaint(text, text, text) from public;
+revoke execute on function public.admin_list_complaint_events(text, uuid) from public;
+revoke execute on function public.admin_delete_complaint(text, text) from public;
 grant execute on function public.admin_authenticate(text, text) to anon, authenticated;
 grant execute on function public.admin_logout(text) to anon, authenticated;
 grant execute on function public.admin_whoami(text) to anon, authenticated;
@@ -557,3 +995,6 @@ grant execute on function public.admin_list_admins(text) to anon, authenticated;
 grant execute on function public.admin_list_users(text, uuid) to anon, authenticated;
 grant execute on function public.admin_list_complaints(text, uuid, text) to anon, authenticated;
 grant execute on function public.admin_set_status(text, text, text, text) to anon, authenticated;
+grant execute on function public.admin_acknowledge_complaint(text, text, text) to anon, authenticated;
+grant execute on function public.admin_list_complaint_events(text, uuid) to anon, authenticated;
+grant execute on function public.admin_delete_complaint(text, text) to anon, authenticated;
