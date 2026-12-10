@@ -154,22 +154,27 @@ sam3/
 ├── .env / .env.example                ← Supabase URL + keys (real file is gitignored)
 │
 ├── frontend/                          ── WEB APP (no build step) ──
-│   ├── index.html                     ← Single-page app: auth screen, 4 views, modals
-│   ├── styles.css                     ← Theme (forest / sage / sand / cream)
-│   ├── config.js                      ← Public Supabase config + editable filing channels (portals, email, helpline)
-│   ├── auth.js                        ← Sign up (name/email/password + OTP), login, reset, session
-│   ├── app.js                         ← Main controller: views, complaint flow, ack + draft review modals, PDF export
-│   ├── data.js                        ← localStorage demo data  +  Supabase CRUD (upload/fetch/ack/draft)
-│   ├── location.js                    ← GPS watcher (accuracy + freshness checks) + EXIF fallback
-│   ├── map.js                         ← MapLibre map + offline SVG fallback, pin colors
+│   ├── index.html                     ← Public landing page, auth screen, citizen portal, modals
+│   ├── landing.css                    ← Public homepage layout, interactive demo & animations
+│   ├── styles.css                     ← Citizen portal theme (forest / sage / sand / cream + dark mode)
+│   ├── theme.js                       ← Synchronous universal Light/Dark theme manager (synced across tabs)
+│   ├── config.js                      ← Public Supabase config
+│   ├── auth.js                        ← Sign up (name/email/password + 6-digit OTP), login, reset, session
+│   ├── app.js                         ← Main citizen controller: views, complaint flow, email assurance banners, PDF export
+│   ├── citizen_features.js            ← Progress timeline, notifications, follow-ups, cleanup verification, nearby map
+│   ├── data.js                        ← localStorage demo data  +  Supabase CRUD & citizen RPCs
+│   ├── location.js                    ← GPS watcher (accuracy + freshness checks), EXIF fallback, nearby search
+│   ├── map.js                         ← MapLibre + OpenFreeMap views, fixed-pin picker, offline SVG fallback
+│   ├── admin.html / admin.css / admin.js ← Hidden Admin Control Room (/meisadmin): stats, timeline, map, delete
 │   └── env.js                         ← Generated at runtime from .env (gitignored)
 │
 ├── backend/                           ── AI WORKER (runs anywhere Python does) ──
-│   ├── worker.py                      ← Polling loop: lock job → process → draft → upload; re-queues stuck jobs
+│   ├── worker.py                      ← Polling loop: lock job → detect → draft → auto-email → upload
 │   ├── run_local.py                   ← Run the whole pipeline on one image, no Supabase needed
 │   ├── requirements.txt               ← Python deps (torch, supabase, ...)
-│   ├── .env / .env.example            ← Worker credentials + poll interval
-│   ├── supabase_schema.sql            ← complaints table + RLS policies + private photo bucket
+│   ├── .env / .env.example            ← Worker credentials, SMTP config & poll interval
+│   ├── bbmp_swm_recipients.csv        ← 39 Bengaluru BBMP SWM offices (divisional → zonal → central fallback)
+│   ├── supabase_schema.sql            ← Tables, RLS policies, audit log, citizen features, admin RPCs, storage
 │   │
 │   ├── ai/
 │   │   ├── detector.py                ← SAM 3 wrapper: 10 prompts, bfloat16, mask merging, stats
@@ -181,7 +186,12 @@ sam3/
 │   │   ├── supabase_client.py         ← Loads .env, builds the service-role client
 │   │   ├── storage.py                 ← Download photos / upload masks & overlays
 │   │   ├── geocoding.py               ← Address lookup (Nominatim) + ward point-in-polygon lookup
-│   │   └── complaint_draft.py         ← Fixed-template complaint draft from result.json
+│   │   ├── complaint_draft.py         ← Fixed-template complaint letter from result.json
+│   │   ├── mailer.py                  ← Location-based BBMP CSV/JSON recipient router & SMTP sender
+│   │   ├── duplicates.py              ← Nearby duplicate complaint detection (40 m radius)
+│   │   └── audit.py                   ← Immutable complaint_events audit logging helper
+│   │
+│   ├── tests/                         ← 132 automated pytest tests (no GPU / Supabase / network required)
 │   │
 │   ├── utils/
 │   │   ├── image_utils.py             ← EXIF-safe loading, mask PNGs, overlay rendering
@@ -419,7 +429,7 @@ Output (printed + saved to `backend/outputs/my_test/`):
 
 ## Automated Tests
 
-The backend has a `pytest` suite in `backend/tests/` (116 tests, under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
+The backend has a `pytest` suite in `backend/tests/` (**132 tests**, runs in under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
 
 ```bash
 pip install -r backend/requirements-test.txt   # pytest, numpy, pillow, requests
@@ -436,7 +446,9 @@ python3 -m pytest                              # run from the project root
 | `test_job_processor.py` | full pipeline with a fake detector: masks/overlay/result.json, multi-photo aggregation, downscaling |
 | `test_worker.py` | job locking, stale-job reclaim, foreign photo paths rejected, failure handling, duplicate linking |
 | `test_duplicates.py` | distance, radius, choosing the oldest open original |
-| `test_mailer.py` | test-mode redirect, ward → e-mail matching, message/attachments, SMTP calls, queue claiming, retries, filing on live send |
+| `test_mailer.py` | test-mode redirect, BBMP CSV location routing (divisional → zonal → central), `send_enabled`, attachments, SMTP calls, retries |
+| `test_audit.py` | immutable `complaint_events` audit logging, admin timeline RPCs, delete complaint & storage cleanup |
+| `test_citizen_features.py` | citizen schema RPCs/triggers, landing page sections, citizen modals, and universal dark mode wiring |
 
 ---
 
@@ -487,45 +499,56 @@ Thresholds live in `backend/ai/priority.py` (`LOW_AREA_MAX`, `HIGH_AREA_MIN`, `B
 
 ---
 
-## Complaint Drafting & Filing
+## Complaint Drafting & Automated BBMP Emailing
 
-After detection, a reportable complaint gets a draft (`complaint_draft` column, `draft_status = 'draft'`):
+After detection, a reportable complaint gets a structured letter (`complaint_draft` column, `draft_status = 'draft'`):
 
 ```
-result.json ──► address (Nominatim) ──► ward (GeoJSON, optional) ──► fixed template ──► draft
-                                                                                         │
-   citizen: review · edit · confirm ──► approved ──► PDF / email / portal / helpline ──► filed (+ reference no.)
+result.json ──► address (Nominatim) ──► fixed template ──► BBMP CSV router (divisional → zonal → central) ──► auto-email (+ photos & AI overlay)
 ```
 
 - **Template, not an LLM.** Every line comes from a known field; unknown fields are left out, never guessed.
-- **Review flags.** The draft lists what to check: AI `needs_review`, address lookup failed, location outside known wards, or the GPS accuracy circle crossing a ward boundary.
-- **Status:** `draft → approved → filed`. Approving needs the confirmation tick; editing the text after approval sends it back to `draft`. Filing records the channel used, the channels opened and the portal reference number.
-- **Assisted filing only.** Portals open in a new tab with the text already copied; government portals use captcha/OTP and are not automated. Filing destinations live in `FILING_CHANNELS` in `frontend/config.js` — **check the URLs before a demo**, BBMP/GBA links change often.
-- **Ward lookup** needs a ward-boundary GeoJSON (Polygon/MultiPolygon) set in `WARD_GEOJSON_PATH`. Without it, drafts use the address only.
+- **Review flags.** If AI confidence is low or address lookup failed, the complaint pauses at `draft` so the citizen can confirm details and click **Approve & Send Email**.
+- **Personal records:** Citizens can still **Print / Save as PDF** or **Download Photos** from the report modal for their own records.
 - **Privacy:** reverse geocoding sends each complaint's coordinates to OpenStreetMap's public Nominatim server (max 1 request/second).
 
-### Automatic e-mail to the authority
+### Automatic e-mail to Bengaluru BBMP SWM authorities
 
-The worker can e-mail each complaint to the responsible ward office over SMTP (e.g. Gmail with an app password), with the photos and the AI overlay attached.
+The worker e-mails each complaint directly to the location-matched BBMP Solid Waste Management office over SMTP (e.g. Gmail with an App Password), with the site photos and AI detection overlay attached.
 
-- **When:** a draft with **no review flags** is queued straight away (`email_status = 'queued'`). A **flagged** draft is queued only when the citizen **approves** it — this is enforced by the database trigger, not the browser. Editing an approved draft (which un-approves it) or marking it filed manually removes it from the queue. **Duplicates are never e-mailed.**
-- **Who:** `WARD_EMAILS_PATH` points to a JSON map of ward number/name → officer e-mail (copy `backend/ward_emails.example.json`), matched on the draft's ward number, then ward name, then the (citizen-editable) ward text; `DEFAULT_AUTHORITY_EMAIL` is the fallback. With no match the complaint is marked `skipped` and the citizen is told to file manually.
-- **Test mode is ON by default** (`MAIL_TEST_MODE=true`): every e-mail goes to `MAIL_TEST_RECIPIENT`, the subject starts with `[TEST]`, the body says who it would have gone to, and the complaint is **not** marked filed. Set `MAIL_TEST_MODE=false` only after checking every address in the ward map.
-- **Live mode:** a sent e-mail marks the draft `filed` (channel `auto-email`, recipient and Message-ID recorded).
-- **Reliability:** failed sends retry with a growing delay (`MAIL_RETRY_DELAY_SEC` × attempt) up to `MAIL_MAX_ATTEMPTS`, then show as `failed`; approving again re-queues it. Attachments are capped at `MAIL_MAX_ATTACHMENT_MB`. An e-mail stuck in `sending` after a crash is re-queued by the stale-job check.
-- **Where it shows:** the citizen's draft panel and card ("E-mailed" / "Test e-mail sent" / why it wasn't sent) and the admin detail panel ("Auto e-mail" row).
-- **Set-up:** add the `SMTP_*` / `MAIL_*` settings from `backend/.env.example` to `backend/.env`, re-run `backend/supabase_schema.sql`, restart the worker. It logs `Auto e-mail enabled … [TEST MODE -> …]` or why it is disabled.
+- **When:** a report with **no review flags** is queued and e-mailed **automatically** (`email_status = 'queued'`). A **flagged** report is queued once the citizen clicks **Approve & Send Email** (enforced by a database trigger). **Duplicates are never e-mailed.**
+- **Who:** `backend/bbmp_swm_recipients.csv` (39 BBMP institutional contacts, loaded by default unless overridden by `WARD_EMAILS_PATH`) routes in 3 tiers while skipping any row with `send_enabled=false`:
+  1. **Divisional AEE / EO (SWM)** matched from ward, area/suburb, or Nominatim address (26 Bengaluru divisions, e.g. Indiranagar → `aeeswmcvr@gmail.com`, Jayanagar → `aeeswm.jayanagar@gmail.com`, Whitefield → `swm.mahadevapura@gmail.com`).
+  2. **Zonal SE (SWM)** fallback (6 legacy zones).
+  3. **Central SWM HQ** fallback (`spcomswm@bbmp.gov.in`, or `DEFAULT_AUTHORITY_EMAIL`).
+- **Test mode is ON by default** (`MAIL_TEST_MODE=true`): every e-mail goes to `MAIL_TEST_RECIPIENT`, the subject starts with `[TEST]`, the body shows which BBMP office it would have gone to, and the complaint is **not** marked filed. Set `MAIL_TEST_MODE=false` only when ready to e-mail real government offices.
+- **Live mode:** a sent e-mail marks the report `filed` (channel `auto-email`, recipient and Message-ID recorded).
+- **Email Delivery Assurance:** every citizen complaint card displays a clear status banner (**✓ Email sent to BBMP** with recipient & timestamp, **⏳ Email queued**, **✎ Quick check needed**, or error/retry details), and the Admin Control Room shows the full delivery record.
+- **Reliability:** failed sends retry with a growing delay (`MAIL_RETRY_DELAY_SEC` × attempt) up to `MAIL_MAX_ATTEMPTS`; attachments are capped at `MAIL_MAX_ATTACHMENT_MB`.
+
+---
+
+## Citizen Portal, Public Landing Page & Dark Mode
+
+- **Public Landing Page (`/`):** Logged-out visitors see a full product homepage with an interactive 5-stage walkthrough; logged-in citizens go straight to their dashboard, and logout returns to the homepage.
+- **Universal Dark Mode (`frontend/theme.js`):** One-click Light/Dark toggle on every page (landing page, auth, citizen dashboard, admin login, and Admin Control Room), persisted in `localStorage` and synced live across tabs with zero white flash on reload.
+- **5 Citizen Features (`frontend/citizen_features.js`):**
+  1. **Progress Timeline:** Chronological citizen-safe milestones (never exposes internal admin notes).
+  2. **In-App Notifications:** Bell icon with unread badge for email delivery, acknowledgements, and status updates.
+  3. **Follow-up Evidence:** Append additional photos and notes without overwriting original evidence.
+  4. **Cleanup Verification:** Confirm cleanup (with optional after-cleanup photos) or report that garbage remains to reopen while preserving history.
+  5. **Nearby Complaints Map:** Privacy-safe map of nearby reports with community **Support (+1)** (never exposes private citizen details).
 
 ---
 
 ## Admin Control Room (for officials)
 
-A separate, hidden console where a govt official can see **every citizen and every complaint** with full detail (photos, AI overlays, priority, ward/address, the drafted letter, filing state) and move cases between statuses.
+A separate, hidden console where a govt official can see **every citizen and every complaint** with full detail (photos, AI overlays, priority, ward/address, drafted letter, auto-email delivery status, citizen verification, and the immutable **Activity Timeline**) and manage cases.
 
-- **URL:** `http://localhost:8000/meisadmin` — the route is served by `serve_frontend.py` and is not linked anywhere in the citizen app.
-- **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). A successful login returns a random 8-hour session token (only its SHA-256 hash is stored in `admin_sessions`); every other admin RPC takes that token, so the password is sent once and never kept in the browser. **5 wrong passwords lock the account for 15 minutes.** New admin passwords must be at least 10 characters.
-- **Photos:** admins have no Supabase auth user, so `serve_frontend.py` exposes `POST /admin-api/sign-photos`, which checks the token (`admin_whoami`) and signs photo URLs with `SUPABASE_SERVICE_ROLE_KEY` read from `backend/.env`. The service key never reaches the browser.
-- **Views:** Overview (citizens / complaints / open / high-priority stats + latest cases), All Complaints (search + status/priority/draft filters, click a row for the full detail panel), Citizens (accounts, sign-up/last sign-in, complaint counts, jump to their cases), Administrators (list + add a new admin — the new person then signs in on the same hidden URL).
+- **URL:** `http://127.0.0.1:5173/meisadmin` (or `http://localhost:8000/meisadmin`) — served by `serve_frontend.py` and not linked anywhere in the citizen app.
+- **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). A successful login returns a random 8-hour session token (only its SHA-256 hash is stored in `admin_sessions`); every other admin RPC takes that token. **5 wrong passwords lock the account for 15 minutes.** New admin passwords must be at least 10 characters.
+- **Photos & Deletion:** `serve_frontend.py` exposes `POST /admin-api/sign-photos` (signed URLs) and `POST /admin-api/delete-photos` (storage cleanup when an admin deletes fake/spam complaints via `admin_delete_complaint`). The service key never reaches the browser.
+- **Views:** Overview (clickable stat cards + latest complaints), All Complaints (search + status/priority/draft filters, full detail modal with immutable `complaint_events` timeline, acknowledge/status/delete actions), **Complaint Map** (MapLibre + OpenFreeMap with geographic clusters and filters), Citizens, and Administrators.
 - **Set-up:** run `backend/supabase_schema.sql` (creates `admins` and the RPCs), then seed your first admin once in the SQL Editor:
 
 ```sql
@@ -577,7 +600,7 @@ on conflict (username) do update set password_hash = excluded.password_hash;
 | 0. Prove detection | ✅ Done | SAM 3 eval pipeline, TACO benchmark, 88 % recall |
 | 1. Capture & location | ✅ Done | Live camera, GPS at capture, EXIF/manual fallback |
 | 2. Detection, priority & map | ✅ Done | Worker, mask-only priority, red dots, review flags |
-| 3. Complaints | 🔄 Mostly done | Address + ward lookup, template draft, review/approve, PDF + assisted filing, duplicate merging (40 m); real ward boundaries pending |
+| 3. Complaints & Portal | ✅ Done | Location-based BBMP SWM auto-emailing (39 offices), email delivery assurance, duplicate merging (40 m), citizen tracking/notifications/follow-ups/verification/nearby map, public landing page, dark mode, Admin Control Room + map + audit timeline |
 | 4. Video | ⬜ Planned | Frame capture ~1/s, location per frame, event grouping |
 | 5. Pilot | ⬜ Planned | One city/ward, blurring, privacy notice, free-limit monitoring |
 

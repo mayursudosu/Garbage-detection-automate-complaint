@@ -35,6 +35,31 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-10 — Updated `README.md` to Reflect All Shipped Features
+- **Changes**:
+  - Updated `README.md` Project Structure, Automated Tests (`132` tests including `test_audit.py` and `test_citizen_features.py`), Automated BBMP SWM Email Routing (`backend/bbmp_swm_recipients.csv`), Citizen Portal / Public Landing Page / Universal Dark Mode, Admin Control Room (immutable timeline, clustered map, delete complaint), and Project Roadmap.
+- **Simple summary**: Brought `README.md` completely up to date so anyone visiting the GitHub repo sees all current CleanStreet features, accurate file layout, BBMP email routing details, and the 132 automated tests.
+
+### 2026-12-10 — Verified Live Gmail SMTP, Added Card Email Delivery Assurance & Updated Landing Page
+- **Changes**:
+  - Verified live Gmail SMTP delivery (`smtp.gmail.com:587`) from `backend/.env` in `MAIL_TEST_MODE=true`, confirming Indiranagar routed to `aeeswmcvr@gmail.com` (`divisional 'C.V. Raman Nagar'`) and delivered the test email.
+  - Added prominent `emailAssuranceBanner()` status banners on every citizen complaint card in `frontend/app.js` (with Light & Dark Mode styles in `frontend/styles.css`) showing live/test BBMP email delivery (`✓ Email sent to BBMP` with recipient & timestamp), queued/sending, review needed, AI analyzing, or delivery failure.
+  - Updated the Public Landing Page (`frontend/index.html`) Step 4 (`Auto-Email BBMP`), Interactive Demo stage 4 (`4. Emailed to BBMP`), and Platform Features grid (8 cards covering Automated BBMP Email Routing, Progress Timeline & Notifications, Nearby Complaints & Community Support, Cleanup Verification, and Dark Mode & Admin Control Room).
+- **Simple summary**: Confirmed Gmail SMTP sends real emails cleanly, added a clear email-delivery confirmation banner directly on every complaint card so citizens always know whether their report was emailed to BBMP (and to which office), and refreshed the public homepage so it showcases all newly shipped features.
+
+### 2026-12-10 — Streamlined Citizen UI for Automatic BBMP Email Routing (Removed Manual Portal Filing)
+- **Changes**:
+  - Removed the legacy manual portal-filing controls (`#draft-channels`, `#draft-filed-via`, `#draft-filed-ref`, `#draft-filed-btn`, and `FILING_CHANNELS` helpers) from `frontend/index.html` and `frontend/app.js`.
+  - Kept the clean "Your copy & records" section (`Print / Save as PDF` + `Download Photo`) inside the report modal, renamed the approval action to **Approve & Send Email**, and updated card buttons (`Review & Send` / `View Report`), status labels, email status messages, and landing-page copy to reflect automated BBMP SWM email routing.
+- **Simple summary**: Cleaned up the citizen frontend by removing the old, confusing "open a municipal portal and paste the text yourself" steps—now the UI clearly shows that CleanStreet emails the matched BBMP SWM office automatically (with a single "Approve & Send Email" button only if a report is flagged for a quick check).
+
+### 2026-12-10 — Added Location-Based BBMP SWM Recipient CSV Directory & Mailer Routing
+- **Changes**:
+  - Created `backend/bbmp_swm_recipients.csv` with all 39 BBMP institutional email addresses structured into 3 levels: **7 central** (`spcomswm@bbmp.gov.in` as primary default fallback, `specialswmbbmp@gmail.com`, `jcswmbbmp@gmail.com`, `ceswm2@gmail.com`, plus general HQ escalation contacts `comm@bbmp.gov.in`, `addcomm.ad@gmail.com`, and `bbmplalc@gmail.com` with `send_enabled=false`), **6 zonal** Superintending Engineer offices, and **26 divisional** AEE/EO SWM offices with Bengaluru locality/area `match_keywords`.
+  - Upgraded `RecipientDirectory` in `backend/services/mailer.py` to support both `.csv` and legacy `.json` files, auto-defaulting `WARD_EMAILS_PATH` to `backend/bbmp_swm_recipients.csv`, respecting `send_enabled`, and routing complaints in 3 tiers: **divisional area match → zonal fallback → central SWM fallback** (`spcomswm@bbmp.gov.in`).
+  - Added unit tests in `backend/tests/test_mailer.py` covering CSV loading, Bengaluru locality routing, zonal/central fallbacks, and `send_enabled=false` filtering.
+- **Simple summary**: Built a location-aware CSV directory (`backend/bbmp_swm_recipients.csv`) from all 39 BBMP email addresses and updated the mailer to automatically pick the right divisional or zonal BBMP office from the complaint's ward/area/address—falling back safely to the central SWM inbox (`spcomswm@bbmp.gov.in`) when no specific area matches, while keeping general HQ escalation addresses disabled for routine auto-routing and `MAIL_TEST_MODE=true` on by default.
+
 ### 2026-12-09 — Added Universal Dark Mode across Landing Page, Citizen App, and Admin Portal
 - **Changes**:
   - Created `frontend/theme.js` (loaded synchronously in `<head>` of both `index.html` and `admin.html` to prevent white flash on reload). Reads saved preference (`localStorage.cleanstreet_theme`) or OS `prefers-color-scheme`, syncs across open tabs via `storage` events, and wires all `[data-theme-toggle]` sun/moon buttons.
