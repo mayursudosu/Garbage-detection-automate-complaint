@@ -293,3 +293,43 @@ def test_clean_draft_is_queued_flagged_is_not(monkeypatch):
     assert worker.enrich_and_draft(job, dict(result), None)["email_status"] == "queued"
     monkeypatch.setattr(worker, "build_complaint_draft", lambda *a, **k: {"needs_review": True})
     assert "email_status" not in worker.enrich_and_draft(job, dict(result), None)
+
+
+# ---------------------------------------------------------------- CSV directory
+
+
+def test_bbmp_csv_directory_loads_and_routes_by_location():
+    d = RecipientDirectory.load("backend/bbmp_swm_recipients.csv")
+    assert d.default == "spcomswm@bbmp.gov.in"
+    assert all(e.email != "comm@bbmp.gov.in" for e in d.entries)  # send_enabled=false
+
+    cases = [
+        ({"address": "100 Feet Road, Indiranagar, Bengaluru"}, "aeeswmcvr@gmail.com"),
+        ({"area": "Whitefield", "address": "ITPL Main Road, Whitefield, Bengaluru"}, "swm.mahadevapura@gmail.com"),
+        ({"area": "Koramangala", "address": "80 Feet Road, Koramangala 4th Block"}, "btmswmcell@gmail.com"),
+        ({"area": "HSR Layout", "address": "27th Main, HSR Layout Sector 1"}, "aeeswm.bommanahalli@gmail.com"),
+        ({"address": "Sahakara Nagar Main Road, Bengaluru"}, "bbmpaeeswmbtp@gmail.com"),
+        ({"address": "Peenya Industrial Area, Bengaluru"}, "bbmpsedas@gmail.com"),
+        ({"area": "Jayanagar", "address": "4th Block, Jayanagar, Bengaluru"}, "aeeswm.jayanagar@gmail.com"),
+        ({"address": "Govindarajanagar, Vijayanagar West, Bengaluru"}, "eogrnbbmpwest9@gmail.com"),
+        ({"address": "Singasandra Main Road, Bengaluru"}, "sebombbmp@gmail.com"),
+        ({"address": "Unlisted Hamlet, Outskirts, Bengaluru"}, "spcomswm@bbmp.gov.in"),
+    ]
+    for fields, expected_email in cases:
+        c = complaint(ward="Pending Ward Lookup", complaint_draft={"fields": fields})
+        resolved = d.resolve(c)
+        assert resolved is not None
+        assert resolved[0] == expected_email, f"Expected {expected_email} for {fields}, got {resolved}"
+
+
+def test_csv_respects_send_enabled_false(tmp_path):
+    csv_path = tmp_path / "recipients.csv"
+    csv_path.write_text(
+        "recipient_id,contact_level,division_or_area,legacy_zone,office_or_role,email,match_keywords,send_enabled\n"
+        "C1,central,HQ,All,Special Comm,central@bbmp.gov.in,,true\n"
+        "D1,divisional,Jayanagar,South,AEE,disabled@gmail.com,jayanagar,false\n",
+        encoding="utf-8",
+    )
+    d = RecipientDirectory.load(str(csv_path))
+    c = complaint(ward="Jayanagar", complaint_draft={"fields": {"area": "Jayanagar"}})
+    assert d.resolve(c) == ("central@bbmp.gov.in", "default authority address")

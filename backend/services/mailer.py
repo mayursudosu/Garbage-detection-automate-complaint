@@ -15,6 +15,7 @@ when you really mean to e-mail government offices.
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -83,7 +84,12 @@ class MailConfig:
             from_name=os.environ.get("MAIL_FROM_NAME", "").strip() or "CleanStreet Complaints",
             test_mode=_env_bool("MAIL_TEST_MODE", True),
             test_recipient=os.environ.get("MAIL_TEST_RECIPIENT", "").strip(),
-            ward_emails_path=os.environ.get("WARD_EMAILS_PATH", "").strip(),
+            ward_emails_path=os.environ.get("WARD_EMAILS_PATH", "").strip()
+            or (
+                "backend/bbmp_swm_recipients.csv"
+                if (PROJECT_ROOT / "backend" / "bbmp_swm_recipients.csv").is_file()
+                else ""
+            ),
             default_to=os.environ.get("DEFAULT_AUTHORITY_EMAIL", "").strip(),
             max_attachment_mb=float(os.environ.get("MAIL_MAX_ATTACHMENT_MB", "15") or 15),
             max_attempts=int(os.environ.get("MAIL_MAX_ATTEMPTS", "3") or 3),
@@ -109,35 +115,125 @@ def _norm(s: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(s).lower()).strip()
 
 
+def _parse_bool(raw: Any, default: bool = True) -> bool:
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() not in FALSE_WORDS
+
+
+def _contains_phrase(norm_text: str, norm_kw: str) -> bool:
+    if not norm_text or not norm_kw:
+        return False
+    return f" {norm_kw} " in f" {norm_text} "
+
+
+@dataclass(frozen=True)
+class RecipientEntry:
+    recipient_id: str
+    email: str
+    contact_level: str
+    division_or_area: str
+    legacy_zone: str
+    office_or_role: str
+    keywords: tuple[str, ...] = ()
+    send_enabled: bool = True
+
+
 @dataclass
 class RecipientDirectory:
-    """Ward -> authority e-mail map.
+    """Ward / location -> authority e-mail directory.
 
-    JSON file format (see backend/ward_emails.example.json)::
-
-        {"default": "swm-central@example.gov.in",
-         "wards": {"80": "ward80@example.gov.in", "Indiranagar": "..."}}
-
-    Keys may be a ward number or a ward name (case/punctuation-insensitive).
+    Supports both:
+    - CSV format (see backend/bbmp_swm_recipients.csv): location-based routing
+      across divisional -> zonal -> central fallback, respecting send_enabled.
+    - Legacy JSON format (see backend/ward_emails.example.json):
+      {"default": "swm-central@example.gov.in",
+       "wards": {"80": "ward80@example.gov.in", "Indiranagar": "..."}}
     """
 
     wards: dict[str, str] = field(default_factory=dict)
     default: str = ""
+    entries: list[RecipientEntry] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: str, default: str = "") -> "RecipientDirectory":
         wards: dict[str, str] = {}
+        entries: list[RecipientEntry] = []
         file_default = ""
         resolved = _resolve_path(path) if path else None
         if path and resolved is None:
             print(f"[mailer] Ward e-mail map not found: {path} (only the default address will be used)")
         if resolved is not None:
-            data = json.loads(resolved.read_text(encoding="utf-8"))
-            file_default = str(data.get("default") or "").strip()
-            for key, email in (data.get("wards") or {}).items():
-                if email and EMAIL_RE.match(str(email).strip()):
-                    wards[_norm(key)] = str(email).strip()
-        return cls(wards=wards, default=default or file_default)
+            if resolved.suffix.lower() == ".csv":
+                file_default = cls._load_csv(resolved, wards, entries)
+            else:
+                data = json.loads(resolved.read_text(encoding="utf-8"))
+                file_default = str(data.get("default") or "").strip()
+                for key, email in (data.get("wards") or {}).items():
+                    if email and EMAIL_RE.match(str(email).strip()):
+                        wards[_norm(key)] = str(email).strip()
+        return cls(wards=wards, default=default or file_default, entries=entries)
+
+    @staticmethod
+    def _load_csv(
+        resolved: Path,
+        wards: dict[str, str],
+        entries: list[RecipientEntry],
+    ) -> str:
+        file_default = ""
+        with resolved.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                email = str(row.get("email") or "").strip()
+                if not email or not EMAIL_RE.match(email):
+                    continue
+                if not _parse_bool(row.get("send_enabled"), default=True):
+                    continue
+                level = str(row.get("contact_level") or "divisional").strip().lower()
+                area = str(row.get("division_or_area") or "").strip()
+                zone = str(row.get("legacy_zone") or "").strip()
+                role = str(row.get("office_or_role") or "").strip()
+                rid = str(row.get("recipient_id") or "").strip()
+
+                raw_kws = [k.strip() for k in str(row.get("match_keywords") or "").split(";") if k.strip()]
+                if level in ("divisional", "zonal") and area:
+                    raw_kws.insert(0, area)
+                norm_kws = tuple(dict.fromkeys(_norm(k) for k in raw_kws if _norm(k)))
+
+                entry = RecipientEntry(
+                    recipient_id=rid,
+                    email=email,
+                    contact_level=level,
+                    division_or_area=area,
+                    legacy_zone=zone,
+                    office_or_role=role,
+                    keywords=norm_kws,
+                    send_enabled=True,
+                )
+                entries.append(entry)
+
+                if level == "divisional" and area:
+                    wards.setdefault(_norm(area), email)
+                if level == "central" and not file_default:
+                    file_default = email
+        return file_default
+
+    def _match_entries(self, level: str, norm_texts: list[str]) -> tuple[str, str] | None:
+        best: tuple[int, RecipientEntry, str] | None = None
+        for entry in self.entries:
+            if entry.contact_level != level or not entry.send_enabled:
+                continue
+            for kw in entry.keywords:
+                for text in norm_texts:
+                    if _contains_phrase(text, kw):
+                        if best is None or len(kw) > best[0]:
+                            best = (len(kw), entry, kw)
+                        break
+        if best is None:
+            return None
+        _, entry, kw = best
+        label = entry.division_or_area or entry.legacy_zone or entry.recipient_id
+        return entry.email, f"{level} '{label}' (matched '{kw}')"
 
     def resolve(self, complaint: dict[str, Any]) -> tuple[str, str] | None:
         """Return (email, how_it_was_matched) or None if nobody is configured."""
@@ -152,12 +248,34 @@ class RecipientDirectory:
                 candidates += [m.group(1), m.group(2)]
             candidates.append(ward_text)
 
+        if fields.get("area"):
+            candidates.append(fields.get("area"))
+
         for cand in candidates:
             if cand is None or cand == "":
                 continue
             hit = self.wards.get(_norm(cand))
             if hit:
                 return hit, f"ward '{cand}'"
+
+        # Location-based keyword matching against CSV directory (divisional -> zonal)
+        if self.entries:
+            raw_loc_texts = [
+                fields.get("ward_name"),
+                fields.get("area"),
+                ward_text if ward_text != "Pending Ward Lookup" else "",
+                fields.get("landmark_road"),
+                fields.get("address"),
+                complaint.get("location_address"),
+                complaint.get("address"),
+            ]
+            norm_texts = [_norm(t) for t in raw_loc_texts if t and _norm(t)]
+            if norm_texts:
+                for level in ("divisional", "zonal"):
+                    hit = self._match_entries(level, norm_texts)
+                    if hit:
+                        return hit
+
         if self.default and EMAIL_RE.match(self.default):
             return self.default, "default authority address"
         return None
