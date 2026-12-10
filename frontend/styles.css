@@ -2513,3 +2513,110 @@ tr:last-child td {
 }
 .draft-email-status.email-failed,
 .draft-email-status.email-skipped { background: var(--warn-bg); color: var(--warn); }
+
+/* Prominent email delivery assurance banner on complaint cards */
+.email-assurance-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  background: #F4F7F2;
+  color: var(--forest);
+}
+.email-assurance-banner > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.email-assurance-banner strong {
+  font-size: 0.83rem;
+  font-weight: 700;
+}
+.email-assurance-banner span {
+  opacity: 0.9;
+}
+.email-assurance-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 0.78rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 1px;
+  background: rgba(21, 55, 13, 0.12);
+  color: var(--forest);
+}
+.email-assurance-sent {
+  background: #E8F5E5;
+  border-color: #B4D4AD;
+  color: #15370D;
+}
+.email-assurance-sent .email-assurance-icon {
+  background: #15370D;
+  color: #FFF2B4;
+}
+.email-assurance-queued,
+.email-assurance-pending {
+  background: #FBF6E2;
+  border-color: #E5CD82;
+  color: #4A3905;
+}
+.email-assurance-queued .email-assurance-icon,
+.email-assurance-pending .email-assurance-icon {
+  background: #E5CD82;
+  color: #15370D;
+}
+.email-assurance-review {
+  background: #FFF6E0;
+  border-color: #DFC06A;
+  color: #5C4406;
+}
+.email-assurance-failed {
+  background: var(--warn-bg);
+  border-color: #E7B3AC;
+  color: var(--warn);
+}
+.email-assurance-failed .email-assurance-icon {
+  background: var(--warn);
+  color: #fff;
+}
+
+[data-theme="dark"] .email-assurance-banner {
+  background: #172315;
+  border-color: #2B3D28;
+  color: #E6EFE3;
+}
+[data-theme="dark"] .email-assurance-sent {
+  background: #162B16;
+  border-color: #2F5B2D;
+  color: #DDF5D8;
+}
+[data-theme="dark"] .email-assurance-sent .email-assurance-icon {
+  background: #728E6D;
+  color: #0D140C;
+}
+[data-theme="dark"] .email-assurance-queued,
+[data-theme="dark"] .email-assurance-pending,
+[data-theme="dark"] .email-assurance-review {
+  background: #252113;
+  border-color: #54471E;
+  color: #F6E6AE;
+}
+[data-theme="dark"] .email-assurance-queued .email-assurance-icon,
+[data-theme="dark"] .email-assurance-pending .email-assurance-icon {
+  background: #E5CD82;
+  color: #0D140C;
+}
+[data-theme="dark"] .email-assurance-failed {
+  background: #2C1615;
+  border-color: #6E302C;
+  color: #FFB4AE;
+}

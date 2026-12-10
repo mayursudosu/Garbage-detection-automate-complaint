@@ -189,7 +189,7 @@
             <span class="flow-node-badge">3</span>
             <div>
               <strong>Authority Filing &amp; Control Room</strong>
-              <span>Assisted portal/PDF filing or ward e-mail + municipal oversight</span>
+              <span>Automated BBMP SWM e-mail routing by location + municipal oversight</span>
             </div>
           </div>
           <div class="flow-node flow-node-accent">
@@ -229,8 +229,8 @@
           </button>
           <button class="how-step" type="button">
             <span class="step-num">04</span>
-            <h3>Report</h3>
-            <p>Review a structured complaint draft with address, ward, and photos ready to file.</p>
+            <h3>Auto-Email BBMP</h3>
+            <p>CleanStreet matches your Bengaluru area to the right BBMP SWM office and emails the report with photos automatically.</p>
           </button>
           <button class="how-step" type="button">
             <span class="step-num">05</span>
@@ -273,24 +273,24 @@
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
             </div>
-            <h3>Structured complaint drafts</h3>
-            <p>Generates a clear complaint letter with coordinates, ward, and photos for PDF export, portal filing, or ward e-mail.</p>
+            <h3>Automated BBMP email routing</h3>
+            <p>Matches your location to the right Bengaluru divisional or zonal BBMP SWM office (with central fallback), emails photos &amp; AI overlays, and confirms delivery right on your complaint card.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             </div>
-            <h3>Complaint status tracking</h3>
-            <p>Follow a chronological progress timeline and receive in-app notifications for acknowledgements, filing, and updates.</p>
+            <h3>Progress timeline &amp; notifications</h3>
+            <p>Follow a chronological progress timeline and receive in-app notifications for email delivery, admin acknowledgements, and status updates.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
             </div>
-            <h3>Geographic complaint map</h3>
-            <p>Explore your reports and a privacy-safe Nearby Reports map powered by MapLibre + OpenFreeMap to support existing cases.</p>
+            <h3>Nearby complaints &amp; support</h3>
+            <p>Explore your reports and a privacy-safe Nearby Reports map (MapLibre + OpenFreeMap) to spot existing cases and add community support (+1).</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
@@ -298,6 +298,13 @@
             </div>
             <h3>Citizen cleanup verification</h3>
             <p>Confirm when an area is genuinely cleaned (with optional after-cleanup photos) or reopen the report if garbage remains.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </div>
+            <h3>Dark mode &amp; admin control room</h3>
+            <p>Full light and dark theme across every page, plus a dedicated municipal Control Room with audit timelines and clustered complaint maps.</p>
           </article>
         </div>
       </div>
@@ -322,7 +329,7 @@
             <button class="demo-stage-btn active" data-demo-stage="0" type="button" role="tab" aria-selected="true">1. Photo Submitted</button>
             <button class="demo-stage-btn" data-demo-stage="1" type="button" role="tab" aria-selected="false">2. Garbage Detected</button>
             <button class="demo-stage-btn" data-demo-stage="2" type="button" role="tab" aria-selected="false">3. Location Identified</button>
-            <button class="demo-stage-btn" data-demo-stage="3" type="button" role="tab" aria-selected="false">4. Complaint Prepared</button>
+            <button class="demo-stage-btn" data-demo-stage="3" type="button" role="tab" aria-selected="false">4. Emailed to BBMP</button>
             <button class="demo-stage-btn" data-demo-stage="4" type="button" role="tab" aria-selected="false">5. Progress Tracked</button>
           </div>
 
@@ -907,25 +914,13 @@
           <span>I confirm there is garbage at this location and the details above are correct.</span>
         </label>
         <div id="draft-filing" class="draft-filing" hidden>
-          <strong class="field-label">File this complaint</strong>
+          <strong class="field-label">Your copy &amp; records</strong>
           <p class="muted draft-filing-help">
-            Download the PDF or photos, then pick where to file. Portals open in a new tab with the
-            complaint text already copied, so you can paste it in.
+            CleanStreet emails the matched BBMP Solid Waste Management office automatically. You can also download a PDF or your photos for your own records.
           </p>
           <div class="draft-export-row">
             <button class="btn btn-outline btn-sm" id="draft-pdf-btn" type="button">Print / Save as PDF</button>
             <button class="btn btn-outline btn-sm" id="draft-photo-btn" type="button">Download Photo</button>
-          </div>
-          <div id="draft-channels" class="draft-channels"></div>
-          <div class="form-row">
-            <div>
-              <label class="field-label" for="draft-filed-via">Filed via</label>
-              <select id="draft-filed-via"></select>
-            </div>
-            <div>
-              <label class="field-label" for="draft-filed-ref">Reference number</label>
-              <input id="draft-filed-ref" type="text" placeholder="Complaint ID from the portal" />
-            </div>
           </div>
         </div>
       </div>
@@ -933,8 +928,7 @@
         <button class="btn btn-ghost" id="draft-copy-btn" type="button">Copy Text</button>
         <span class="draft-footer-spacer"></span>
         <button class="btn btn-outline" id="draft-save-btn" type="button">Save Changes</button>
-        <button class="btn btn-primary" id="draft-approve-btn" type="button">Approve Draft</button>
-        <button class="btn btn-primary" id="draft-filed-btn" type="button" hidden>Mark as Filed</button>
+        <button class="btn btn-primary" id="draft-approve-btn" type="button">Approve &amp; Send Email</button>
       </div>
     </div>
   </div>

@@ -21,7 +21,6 @@ import {
   refreshNotifications,
 } from "./citizen_features.js";
 import { ComplaintMapView, LocationPickerMap } from "./map.js";
-import { FILING_CHANNELS } from "./config.js";
 import {
   BrowserLocationWatcher,
   extractExifGpsFromFile,
@@ -250,9 +249,9 @@ function complaintPhotoUrls(c) {
 // ---------- Complaint draft review ----------
 
 const DRAFT_STATUS_LABEL = {
-  draft: "Draft · needs your review",
-  approved: "Approved · ready to file",
-  filed: "Filed",
+  draft: "Needs your review",
+  approved: "Approved · queued to email",
+  filed: "Emailed to BBMP",
 };
 
 // One line describing the automatic e-mail to the authority.
@@ -261,18 +260,18 @@ function emailStatusText(c) {
   switch (e.status) {
     case "queued":
     case "sending":
-      return "Queued: it will be e-mailed to the ward office automatically in a moment.";
+      return "Queued: CleanStreet is automatically emailing the matched BBMP SWM office.";
     case "sent":
       return e.testMode
-        ? `Test e-mail sent ${e.sentAt || ""} (test mode, not sent to the authority; would go to ${e.intendedTo || "the ward office"}).`
-        : `E-mailed to ${e.to} on ${e.sentAt}.`;
+        ? `Test email sent ${e.sentAt || ""} (test mode — would be emailed to ${e.intendedTo || "the BBMP SWM office"}).`
+        : `Emailed to ${e.to} on ${e.sentAt}.`;
     case "failed":
-      return `Automatic e-mail failed: ${e.error || "unknown error"}. Approve again to retry, or file it manually below.`;
+      return `Automatic email failed: ${e.error || "unknown error"}. Review details and approve again to retry.`;
     case "skipped":
-      return `Not e-mailed: ${e.error || "no authority address is configured for this ward"}. File it manually below.`;
+      return `Email paused: ${e.error || "no authority address matched for this location"}.`;
     default:
       return c.draftStatus === "draft"
-        ? "This draft was flagged for review. It will be e-mailed to the ward office once you approve it."
+        ? "This report was flagged for a quick check. Confirm the details below and click Approve & Send Email."
         : "";
   }
 }
@@ -380,16 +379,13 @@ async function openDraftModal(id) {
   $("#draft-subject").value = d.subject || "";
   $("#draft-body").value = d.body || "";
   $("#draft-confirm").checked = status !== "draft";
-  $("#draft-filed-ref").value = d.filing?.reference || "";
-  renderFilingChannels(d.filing?.channel);
 
-  ["#draft-address", "#draft-ward", "#draft-subject", "#draft-body", "#draft-confirm", "#draft-filed-ref", "#draft-filed-via"].forEach(
+  ["#draft-address", "#draft-ward", "#draft-subject", "#draft-body", "#draft-confirm"].forEach(
     (sel) => ($(sel).disabled = locked)
   );
   $("#draft-filing").hidden = status === "draft";
   $("#draft-save-btn").hidden = locked;
   $("#draft-approve-btn").hidden = status !== "draft";
-  $("#draft-filed-btn").hidden = status !== "approved";
 
   $("#draft-modal").hidden = false;
 }
@@ -422,24 +418,11 @@ async function saveDraft(action) {
 
   if (action === "approve") {
     if (!$("#draft-confirm").checked) {
-      showToast("Tick the confirmation box to approve the draft.");
+      showToast("Tick the confirmation box to approve and send.");
       return;
     }
     nextStatus = "approved";
     draft.approval = { confirmed: true, at: nowIso };
-  } else if (action === "filed") {
-    const ref = $("#draft-filed-ref").value.trim();
-    if (!ref) {
-      showToast("Enter the portal reference number first.");
-      return;
-    }
-    nextStatus = "filed";
-    draft.filing = {
-      reference: ref,
-      channel: $("#draft-filed-via").value,
-      at: nowIso,
-      opened_channels: c.draft.opened_channels || [],
-    };
   } else if (current === "approved") {
     const changed = subject !== c.draft.subject || body !== c.draft.body;
     if (changed) {
@@ -472,12 +455,11 @@ async function saveDraft(action) {
   if (!authState.session?.user) saveComplaints(state.complaints);
 
   const msg = {
-    approve: `${c.id} approved. It will be e-mailed to the ward office automatically (or file it on the portal yourself).`,
-    filed: `${c.id} marked as filed.`,
+    approve: `${c.id} approved! CleanStreet will automatically email the matched BBMP SWM office.`,
   }[action] ||
     (current === "approved" && nextStatus === "draft"
-      ? "Text changed, so the draft needs approving again."
-      : "Draft saved.");
+      ? "Text changed, so the report needs approving again before emailing."
+      : "Changes saved.");
   showToast(msg);
 
   $("#draft-modal").hidden = true;
@@ -503,61 +485,8 @@ async function copyDraftText(silent = false) {
   }
 }
 
-// ---------- Step 4: assisted filing ----------
-
 function escapeHtml(str) {
   return String(str ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
-}
-
-function renderFilingChannels(selectedId) {
-  const box = $("#draft-channels");
-  box.replaceChildren();
-  FILING_CHANNELS.forEach((ch) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-outline btn-sm";
-    btn.textContent = ch.label;
-    btn.addEventListener("click", () => openFilingChannel(ch));
-    box.appendChild(btn);
-  });
-
-  const sel = $("#draft-filed-via");
-  sel.replaceChildren();
-  [...FILING_CHANNELS, { id: "other", label: "Other" }].forEach((ch) => {
-    const opt = document.createElement("option");
-    opt.value = ch.id;
-    opt.textContent = ch.label;
-    sel.appendChild(opt);
-  });
-  if (selectedId) sel.value = selectedId;
-}
-
-async function openFilingChannel(ch) {
-  const c = state.complaints.find((x) => x.id === state.draftTargetId);
-  if (!c?.draft) return;
-
-  // Remember which channels were opened, so the filing record shows what was tried.
-  const opened = new Set(c.draft.opened_channels || []);
-  opened.add(ch.id);
-  c.draft = { ...c.draft, opened_channels: [...opened] };
-  $("#draft-filed-via").value = ch.id;
-
-  const subject = $("#draft-subject").value.trim();
-  const body = $("#draft-body").value.trim();
-
-  if (ch.kind === "portal") {
-    const copied = await copyDraftText(true);
-    window.open(ch.url, "_blank", "noopener");
-    if (copied) showToast("Complaint text copied. Paste it into the portal and attach the photo.");
-  } else if (ch.kind === "email") {
-    const href =
-      `mailto:${encodeURIComponent(ch.to || "")}` +
-      `?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    window.location.href = href;
-    showToast("Mail app opened. Remember to attach the photo.");
-  } else if (ch.kind === "phone") {
-    window.location.href = `tel:${ch.phone}`;
-  }
 }
 
 async function downloadDraftPhoto() {
@@ -638,6 +567,35 @@ function printDraftPdf() {
   win.document.close();
 }
 
+function emailAssuranceBanner(c) {
+  if (c.duplicateOf) return "";
+  const e = c.email || { status: "none" };
+  const target = e.to || e.intendedTo || "BBMP SWM office";
+  if (e.status === "sent") {
+    const label = e.testMode ? "Test email sent" : "Email sent to BBMP";
+    const detail = e.testMode
+      ? `Routed for ${e.intendedTo || "BBMP SWM office"}${e.sentAt ? ` · ${e.sentAt}` : ""} (test mode)`
+      : `Delivered to ${target}${e.sentAt ? ` on ${e.sentAt}` : ""}`;
+    return `<div class="email-assurance-banner email-assurance-sent"><span class="email-assurance-icon" aria-hidden="true">&#10003;</span><div><strong>${label}</strong><span>${escapeHtml(detail)}</span></div></div>`;
+  }
+  if (e.status === "queued" || e.status === "sending") {
+    return `<div class="email-assurance-banner email-assurance-queued"><span class="email-assurance-icon" aria-hidden="true">&#9203;</span><div><strong>Email queued for BBMP</strong><span>CleanStreet is automatically emailing your report &amp; photos to the matched SWM office.</span></div></div>`;
+  }
+  if (e.status === "failed") {
+    return `<div class="email-assurance-banner email-assurance-failed"><span class="email-assurance-icon" aria-hidden="true">!</span><div><strong>Email delivery failed</strong><span>${escapeHtml(e.error || "SMTP error")}. Open &ldquo;Review &amp; Send&rdquo; to retry.</span></div></div>`;
+  }
+  if (e.status === "skipped") {
+    return `<div class="email-assurance-banner email-assurance-review"><span class="email-assurance-icon" aria-hidden="true">&#9888;</span><div><strong>Email paused</strong><span>${escapeHtml(e.error || "No authority email matched for this location.")}</span></div></div>`;
+  }
+  if (c.draft && c.draftStatus === "draft") {
+    return `<div class="email-assurance-banner email-assurance-review"><span class="email-assurance-icon" aria-hidden="true">&#9998;</span><div><strong>Quick check needed before emailing</strong><span>Click &ldquo;Review &amp; Send&rdquo; to confirm the location and email BBMP automatically.</span></div></div>`;
+  }
+  if (c.aiStatus === "pending" || c.aiStatus === "processing") {
+    return `<div class="email-assurance-banner email-assurance-pending"><span class="email-assurance-icon" aria-hidden="true">&#8635;</span><div><strong>Analyzing photo &amp; preparing email</strong><span>AI is verifying the garbage photo and matching the Bengaluru BBMP SWM office.</span></div></div>`;
+  }
+  return "";
+}
+
 function createComplaintCard(c, compact = false) {
   const isSelected = c.id === state.selectedId;
   const photoUrls = complaintPhotoUrls(c);
@@ -650,6 +608,7 @@ function createComplaintCard(c, compact = false) {
       : c.status === "reopened" && c.acknowledgment?.note
       ? `<div class="ack-banner"><strong>Your last check (${escapeHtml(c.acknowledgment.at)}):</strong> ${escapeHtml(c.acknowledgment.note)}</div>`
       : "";
+  const emailBanner = emailAssuranceBanner(c);
 
   card.innerHTML = `
     <div class="complaint-top">
@@ -694,6 +653,7 @@ function createComplaintCard(c, compact = false) {
           }. Your photos were added to it, so there is nothing new to file. It will be resolved together with that complaint.</div>`
         : ""
     }
+    ${emailBanner}
     ${ackPrompt}
     <div class="complaint-actions">
       <button class="btn btn-ack btn-sm" data-ack="${escapeHtml(c.id)}" type="button">
@@ -705,7 +665,7 @@ function createComplaintCard(c, compact = false) {
       <button class="btn btn-outline btn-sm" data-focus="${escapeHtml(c.id)}" type="button">
         Show on Map
       </button>
-      ${c.draft ? `<button class="btn btn-primary btn-sm" data-draft="${escapeHtml(c.id)}" type="button">${c.draftStatus === "draft" ? "Review Draft" : "View Draft"}</button>` : ""}
+      ${c.draft ? `<button class="btn btn-primary btn-sm" data-draft="${escapeHtml(c.id)}" type="button">${c.draftStatus === "draft" ? "Review &amp; Send" : "View Report"}</button>` : ""}
     </div>
   `;
 
@@ -988,7 +948,6 @@ function setupEvents() {
   $("#draft-ward").addEventListener("change", syncDraftBodyFromFields);
   $("#draft-save-btn").addEventListener("click", () => saveDraft("save"));
   $("#draft-approve-btn").addEventListener("click", () => saveDraft("approve"));
-  $("#draft-filed-btn").addEventListener("click", () => saveDraft("filed"));
   $("#draft-copy-btn").addEventListener("click", () => copyDraftText());
   $("#draft-pdf-btn").addEventListener("click", printDraftPdf);
   $("#draft-photo-btn").addEventListener("click", downloadDraftPhoto);
