@@ -191,7 +191,7 @@ sam3/
 │   │   ├── duplicates.py              ← Nearby duplicate complaint detection (40 m radius)
 │   │   └── audit.py                   ← Immutable complaint_events audit logging helper
 │   │
-│   ├── tests/                         ← 132 automated pytest tests (no GPU / Supabase / network required)
+│   ├── tests/                         ← 135 automated pytest tests (no GPU / Supabase / network required)
 │   │
 │   ├── utils/
 │   │   ├── image_utils.py             ← EXIF-safe loading, mask PNGs, overlay rendering
@@ -429,7 +429,7 @@ Output (printed + saved to `backend/outputs/my_test/`):
 
 ## Automated Tests
 
-The backend has a `pytest` suite in `backend/tests/` (**132 tests**, runs in under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
+The backend has a `pytest` suite in `backend/tests/` (**135 tests**, runs in under a second). It needs **no GPU, SAM 3, network or Supabase project**: the detector, the Supabase client and Nominatim are faked in `backend/tests/conftest.py`.
 
 ```bash
 pip install -r backend/requirements-test.txt   # pytest, numpy, pillow, requests
@@ -449,6 +449,7 @@ python3 -m pytest                              # run from the project root
 | `test_mailer.py` | test-mode redirect, BBMP CSV location routing (divisional → zonal → central), `send_enabled`, attachments, SMTP calls, retries |
 | `test_audit.py` | immutable `complaint_events` audit logging, admin timeline RPCs, delete complaint & storage cleanup |
 | `test_citizen_features.py` | citizen schema RPCs/triggers, landing page sections, citizen modals, and universal dark mode wiring |
+| `test_progress_tracking.py` | `complaint_progress_updates` schema/RLS/immutability, 8 standard stages, custom updates, and `/admin-api/upload-progress-photo` auth & image validation |
 
 ---
 
@@ -533,8 +534,8 @@ The worker e-mails each complaint directly to the location-matched BBMP Solid Wa
 - **Public Landing Page (`/`):** Logged-out visitors see a full product homepage with an interactive 5-stage walkthrough; logged-in citizens go straight to their dashboard, and logout returns to the homepage.
 - **Universal Dark Mode (`frontend/theme.js`):** One-click Light/Dark toggle on every page (landing page, auth, citizen dashboard, admin login, and Admin Control Room), persisted in `localStorage` and synced live across tabs with zero white flash on reload.
 - **5 Citizen Features (`frontend/citizen_features.js`):**
-  1. **Progress Timeline:** Chronological citizen-safe milestones (never exposes internal admin notes).
-  2. **In-App Notifications:** Bell icon with unread badge for email delivery, acknowledgements, and status updates.
+  1. **Progress Timeline & Admin Updates:** Chronological citizen-safe timeline merging lifecycle events with admin standard 8-stage updates, custom progress messages, clickable evidence photos, and a highlighted **Latest Update** card (never exposes internal admin notes).
+  2. **In-App Notifications:** Bell icon with unread badge (auto-refreshes on tab focus & every 30s) for email delivery, admin progress updates, acknowledgements, and status changes.
   3. **Follow-up Evidence:** Append additional photos and notes without overwriting original evidence.
   4. **Cleanup Verification:** Confirm cleanup (with optional after-cleanup photos) or report that garbage remains to reopen while preserving history.
   5. **Nearby Complaints Map:** Privacy-safe map of nearby reports with community **Support (+1)** (never exposes private citizen details).
@@ -547,7 +548,8 @@ A separate, hidden console where a govt official can see **every citizen and eve
 
 - **URL:** `http://127.0.0.1:5173/meisadmin` (or `http://localhost:8000/meisadmin`) — served by `serve_frontend.py` and not linked anywhere in the citizen app.
 - **Login:** a dedicated username/password checked **server-side** in Postgres (`crypt`/bcrypt via the `admins` table + `admin_authenticate` RPC). A successful login returns a random 8-hour session token (only its SHA-256 hash is stored in `admin_sessions`); every other admin RPC takes that token. **5 wrong passwords lock the account for 15 minutes.** New admin passwords must be at least 10 characters.
-- **Photos & Deletion:** `serve_frontend.py` exposes `POST /admin-api/sign-photos` (signed URLs) and `POST /admin-api/delete-photos` (storage cleanup when an admin deletes fake/spam complaints via `admin_delete_complaint`). The service key never reaches the browser.
+- **Photos & Deletion:** `serve_frontend.py` exposes `POST /admin-api/sign-photos` (signed URLs), `POST /admin-api/upload-progress-photo` (validated JPEG/PNG/WebP evidence uploads up to 8 MB into `progress/<complaint_id>/...`), and `POST /admin-api/delete-photos` (storage cleanup when an admin deletes fake/spam complaints via `admin_delete_complaint`). The service key never reaches the browser.
+- **Progress Tracking & Custom Updates:** Inside any complaint detail modal, admins can publish either **Standard Status Updates** (8 stages: Submitted, Under Review, Acknowledged, Forwarded to Department, Action Initiated, Cleanup in Progress, Resolved, Reopened) or **Custom Progress Updates** (custom title + message + optional evidence photos, without altering main complaint status), backed by immutable `complaint_progress_updates` with double-click idempotency and automatic citizen notifications.
 - **Views:** Overview (clickable stat cards + latest complaints), All Complaints (search + status/priority/draft filters, full detail modal with immutable `complaint_events` timeline, acknowledge/status/delete actions), **Complaint Map** (MapLibre + OpenFreeMap with geographic clusters and filters), Citizens, and Administrators.
 - **Set-up:** run `backend/supabase_schema.sql` (creates `admins` and the RPCs), then seed your first admin once in the SQL Editor:
 
