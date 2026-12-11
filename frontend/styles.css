@@ -2620,3 +2620,80 @@ tr:last-child td {
   border-color: #6E302C;
   color: #FFB4AE;
 }
+
+/* Citizen Progress Timeline: Latest Highlight, Standard/Custom Pills & Evidence Photos */
+.ct-latest-banner {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--sage);
+  background: #F2F7F0;
+  margin-bottom: 14px;
+}
+.ct-latest-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.ct-latest-banner strong {
+  display: block;
+  font-size: 0.94rem;
+  color: var(--forest);
+  margin-bottom: 3px;
+}
+.ct-latest-banner p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.ct-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.ct-pill-latest { background: var(--forest); color: var(--cream); }
+.ct-pill-standard { background: var(--sage-soft); color: var(--forest); }
+.ct-pill-custom { background: var(--cream); color: var(--forest); border: 1px solid var(--sand); }
+.ct-stage-tag {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.ct-item-progress {
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.ct-is-latest {
+  border-left: 3px solid var(--forest);
+}
+.ct-dot-standard { background: var(--forest); }
+.ct-dot-custom { background: #C89B1E; }
+.ct-desc {
+  margin: 5px 0 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.ct-progress-photos img {
+  cursor: zoom-in;
+}
+
+[data-theme="dark"] .ct-latest-banner {
+  background: #172716;
+  border-color: #3E663B;
+}
+[data-theme="dark"] .ct-latest-banner strong { color: #FFF2B4; }
+[data-theme="dark"] .ct-pill-latest { background: #FFF2B4; color: #15370D; }
+[data-theme="dark"] .ct-pill-standard { background: #20361E; color: #DDF5D8; }
+[data-theme="dark"] .ct-pill-custom { background: #3A3214; color: #FFF2B4; border-color: #6B5B24; }
+[data-theme="dark"] .ct-is-latest { border-left-color: #FFF2B4; }

@@ -517,3 +517,30 @@ export async function toggleNearbySupport(complaintDbId) {
   if (error) throw error;
   return data;
 }
+
+export const PROGRESS_STAGE_LABEL = {
+  submitted: "Submitted",
+  under_review: "Under Review",
+  acknowledged: "Acknowledged",
+  forwarded_to_department: "Forwarded to Department",
+  action_initiated: "Action Initiated",
+  cleanup_in_progress: "Cleanup in Progress",
+  resolved: "Resolved",
+  reopened: "Reopened",
+};
+
+export async function fetchCitizenProgressUpdates(complaintDbId) {
+  const sb = getSupabaseClient();
+  if (!sb || !complaintDbId) return [];
+  const { data, error } = await sb.rpc("citizen_list_progress_updates", {
+    p_complaint_id: complaintDbId,
+  });
+  if (error) throw error;
+  const rows = data || [];
+  const allPaths = rows.flatMap((r) => (Array.isArray(r.photo_paths) ? r.photo_paths : []));
+  const urlMap = await getSignedStorageUrlMap(allPaths);
+  return rows.map((r) => ({
+    ...r,
+    photoUrls: (Array.isArray(r.photo_paths) ? r.photo_paths : []).map((p) => urlMap[p]).filter(Boolean),
+  }));
+}

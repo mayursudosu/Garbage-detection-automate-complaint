@@ -9,8 +9,10 @@
  */
 
 import {
+  PROGRESS_STAGE_LABEL,
   addComplaintFollowup,
   fetchCitizenComplaintEvents,
+  fetchCitizenProgressUpdates,
   fetchComplaintFollowups,
   fetchComplaintVerifications,
   fetchNearbyComplaints,
@@ -55,6 +57,7 @@ const CITIZEN_EVENT_LABELS = {
   citizen_followup: "Follow-up evidence added",
   citizen_acknowledged: "Cleanup verification submitted",
   admin_acknowledged: "Acknowledged by municipal control room",
+  admin_progress_update: "Progress update from authorities",
   admin_status_changed: "Status updated by authorities",
   status_changed: "Complaint status updated",
 };
@@ -259,8 +262,8 @@ export async function refreshNotifications({ user, showToast }) {
       badge.hidden = unread === 0;
     }
     renderNotificationsList({ user, showToast });
-  } catch {
-    // Gracefully ignore if SQL migration hasn't been applied yet
+  } catch (err) {
+    console.warn("[CleanStreet] Could not refresh notifications:", err?.message || err);
   }
 }
 
@@ -324,6 +327,17 @@ export function initNotificationsUI({ getUser, showToast, onOpenTrack }) {
       renderNotificationsList({ user: null, showToast, onOpenTrack });
     }
   });
+
+  // Auto-refresh notifications when returning to the tab and every 30 seconds while signed in
+  window.addEventListener("focus", () => {
+    const user = getUser();
+    if (user?.id) refreshNotifications({ user, showToast });
+  });
+  setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    const user = getUser();
+    if (user?.id) refreshNotifications({ user, showToast });
+  }, 30_000);
 
   $("#mark-all-read-btn")?.addEventListener("click", async () => {
     const user = getUser();
@@ -396,38 +410,119 @@ function buildFallbackEventsForPreview(c) {
   return list;
 }
 
-function renderCitizenTimeline(events) {
-  if (!events.length) {
+function renderCitizenTimeline(events, progressUpdates = []) {
+  // Merge system/lifecycle events with dedicated admin progress updates chronologically.
+  // Exclude duplicate raw `admin_progress_update` event rows when rich progress updates exist.
+  const hasRichProgress = Array.isArray(progressUpdates) && progressUpdates.length > 0;
+  const normalizedEvents = (events || [])
+    .filter((ev) => !(hasRichProgress && ev.event_type === "admin_progress_update"))
+    .map((ev) => ({
+      kind: "event",
+      created_at: ev.created_at,
+      ev,
+    }));
+
+  const normalizedProgress = (progressUpdates || []).map((u) => ({
+    kind: "progress",
+    created_at: u.created_at,
+    u,
+  }));
+
+  const merged = [...normalizedEvents, ...normalizedProgress].sort((a, b) => {
+    const ta = new Date(a.created_at || 0).getTime() || 0;
+    const tb = new Date(b.created_at || 0).getTime() || 0;
+    return ta - tb;
+  });
+
+  if (!merged.length) {
     return `<p class="muted small">Timeline updates will appear here as your complaint progresses.</p>`;
   }
-  return `
-    <ol class="citizen-timeline">
-      ${events
-        .map((ev) => {
-          const title = CITIZEN_EVENT_LABELS[ev.event_type] || ev.event_type;
-          const d = ev.details || {};
-          const notes = [];
-          if (d.from_status && d.to_status) notes.push(`${statusLabel(d.from_status)} → ${statusLabel(d.to_status)}`);
-          if (d.priority) notes.push(`Priority: ${d.priority}`);
-          if (d.channel) notes.push(`Via ${d.channel}`);
-          if (d.reference) notes.push(`Ref: ${d.reference}`);
-          if (typeof d.cleaned === "boolean") notes.push(d.cleaned ? "Confirmed cleaned" : "Reported garbage remains");
-          if (d.photo_count) notes.push(`${d.photo_count} photo${d.photo_count === 1 ? "" : "s"}`);
-          if (d.message) notes.push(d.message);
-          if (d.note) notes.push(d.note);
-          return `
-            <li class="ct-item">
-              <span class="ct-dot" aria-hidden="true"></span>
-              <div class="ct-head">
-                <strong>${esc(title)}</strong>
-                <span class="ct-actor">${esc(ev.actor_label || "CleanStreet")}</span>
-                <span class="ct-time">${esc(fmtTime(ev.created_at))}</span>
-              </div>
-              ${notes.length ? `<div class="ct-meta">${notes.map((n) => `<span>${esc(n)}</span>`).join("")}</div>` : ""}
-            </li>`;
-        })
-        .join("")}
-    </ol>`;
+
+  const latestProgress = hasRichProgress ? progressUpdates[progressUpdates.length - 1] : null;
+  const latestCard = latestProgress
+    ? (() => {
+        const isCustom = latestProgress.update_type === "custom";
+        const stageLbl = latestProgress.standard_status
+          ? PROGRESS_STAGE_LABEL[latestProgress.standard_status] || latestProgress.standard_status
+          : "";
+        const heading = isCustom
+          ? latestProgress.custom_title || "Progress Update"
+          : stageLbl || "Status Updated";
+        return `
+          <div class="ct-latest-banner">
+            <div class="ct-latest-head">
+              <span class="ct-pill ct-pill-latest">Latest Update</span>
+              <span class="ct-pill ${isCustom ? "ct-pill-custom" : "ct-pill-standard"}">${isCustom ? "Custom Update" : "Standard Status"}</span>
+              ${isCustom && stageLbl ? `<span class="ct-stage-tag">${esc(stageLbl)}</span>` : ""}
+              <span class="muted small" style="margin-left:auto;">${esc(fmtTime(latestProgress.created_at))}</span>
+            </div>
+            <strong>${esc(heading)}</strong>
+            <p>${esc(latestProgress.description || "")}</p>
+          </div>`;
+      })()
+    : "";
+
+  const listHtml = merged
+    .map((item, idx) => {
+      const isLast = idx === merged.length - 1;
+      if (item.kind === "progress") {
+        const u = item.u;
+        const isCustom = u.update_type === "custom";
+        const stageLbl = u.standard_status ? PROGRESS_STAGE_LABEL[u.standard_status] || u.standard_status : "";
+        const heading = isCustom ? u.custom_title || "Progress Update" : stageLbl || "Status Update";
+        const photos = Array.isArray(u.photoUrls) ? u.photoUrls : [];
+        return `
+          <li class="ct-item ct-item-progress ${isCustom ? "ct-is-custom" : "ct-is-standard"}${isLast ? " ct-is-latest" : ""}">
+            <span class="ct-dot ${isCustom ? "ct-dot-custom" : "ct-dot-standard"}" aria-hidden="true"></span>
+            <div class="ct-head">
+              <span class="ct-pill ${isCustom ? "ct-pill-custom" : "ct-pill-standard"}">${isCustom ? "Custom Update" : "Standard Status"}</span>
+              ${isCustom && stageLbl ? `<span class="ct-stage-tag">${esc(stageLbl)}</span>` : ""}
+              <strong>${esc(heading)}</strong>
+              <span class="ct-actor">${esc(u.admin_label || "Municipal Officer")}</span>
+              <span class="ct-time">${esc(fmtTime(u.created_at))}</span>
+            </div>
+            ${u.description ? `<p class="ct-desc">${esc(u.description)}</p>` : ""}
+            ${
+              photos.length
+                ? `<div class="followup-photos ct-progress-photos">
+                    ${photos
+                      .map(
+                        (url, i) =>
+                          `<img src="${esc(url)}" alt="Progress evidence photo ${i + 1}" data-full-photo="${esc(url)}" loading="lazy" />`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </li>`;
+      }
+
+      const ev = item.ev;
+      const title = CITIZEN_EVENT_LABELS[ev.event_type] || ev.event_type;
+      const d = ev.details || {};
+      const notes = [];
+      if (d.from_status && d.to_status) notes.push(`${statusLabel(d.from_status)} → ${statusLabel(d.to_status)}`);
+      if (d.priority) notes.push(`Priority: ${d.priority}`);
+      if (d.channel) notes.push(`Via ${d.channel}`);
+      if (d.reference) notes.push(`Ref: ${d.reference}`);
+      if (typeof d.cleaned === "boolean") notes.push(d.cleaned ? "Confirmed cleaned" : "Reported garbage remains");
+      if (d.photo_count) notes.push(`${d.photo_count} photo${d.photo_count === 1 ? "" : "s"}`);
+      if (d.message) notes.push(d.message);
+      if (d.note) notes.push(d.note);
+      return `
+        <li class="ct-item${isLast ? " ct-is-latest" : ""}">
+          <span class="ct-dot" aria-hidden="true"></span>
+          <div class="ct-head">
+            <strong>${esc(title)}</strong>
+            <span class="ct-actor">${esc(ev.actor_label || "CleanStreet")}</span>
+            <span class="ct-time">${esc(fmtTime(ev.created_at))}</span>
+          </div>
+          ${notes.length ? `<div class="ct-meta">${notes.map((n) => `<span>${esc(n)}</span>`).join("")}</div>` : ""}
+        </li>`;
+    })
+    .join("");
+
+  return `${latestCard}<ol class="citizen-timeline">${listHtml}</ol>`;
 }
 
 function renderFollowupsList(followups) {
@@ -497,16 +592,23 @@ export async function openTrackModal({ complaint, user }) {
   $("#track-modal").hidden = false;
 
   if (user?.id && complaint.dbId) {
-    const [events, followups, verifications] = await Promise.all([
+    const [events, progressUpdates, followups, verifications] = await Promise.all([
       fetchCitizenComplaintEvents(complaint.dbId).catch(() => buildFallbackEventsForPreview(complaint)),
+      fetchCitizenProgressUpdates(complaint.dbId).catch(() => []),
       fetchComplaintFollowups(complaint.dbId).catch(() => []),
       fetchComplaintVerifications(complaint.dbId).catch(() => []),
     ]);
-    $("#track-timeline-box").innerHTML = renderCitizenTimeline(events);
+    $("#track-timeline-box").innerHTML = renderCitizenTimeline(events, progressUpdates);
+    $("#track-timeline-box")
+      .querySelectorAll("img[data-full-photo]")
+      .forEach((img) => img.addEventListener("click", () => window.open(img.dataset.fullPhoto, "_blank", "noopener")));
     $("#track-followups-box").innerHTML = renderFollowupsList(followups);
     $("#track-verifications-box").innerHTML = renderVerificationsList(verifications);
   } else {
-    $("#track-timeline-box").innerHTML = renderCitizenTimeline(buildFallbackEventsForPreview(complaint));
+    $("#track-timeline-box").innerHTML = renderCitizenTimeline(
+      buildFallbackEventsForPreview(complaint),
+      complaint.progressUpdates || []
+    );
     $("#track-followups-box").innerHTML = renderFollowupsList(complaint.followups || []);
     $("#track-verifications-box").innerHTML = renderVerificationsList(complaint.verifications || []);
   }

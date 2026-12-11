@@ -767,6 +767,18 @@ async function loadMapView(forceReload = false) {
 
 /* ---------------------------------------------------------------- timeline */
 
+const STANDARD_PROGRESS_STAGES = [
+  ["submitted", "Submitted"],
+  ["under_review", "Under Review"],
+  ["acknowledged", "Acknowledged"],
+  ["forwarded_to_department", "Forwarded to Department"],
+  ["action_initiated", "Action Initiated"],
+  ["cleanup_in_progress", "Cleanup in Progress"],
+  ["resolved", "Resolved"],
+  ["reopened", "Reopened"],
+];
+const PROGRESS_STAGE_LABEL = Object.fromEntries(STANDARD_PROGRESS_STAGES);
+
 const EVENT_META = {
   complaint_submitted: { label: "Complaint submitted", tone: "" },
   ai_processing_started: { label: "AI processing started", tone: "" },
@@ -778,6 +790,7 @@ const EVENT_META = {
   draft_approved: { label: "Draft approved by citizen", tone: "event-ok" },
   draft_edited: { label: "Draft edited after approval", tone: "" },
   complaint_filed: { label: "Complaint filed", tone: "event-ok" },
+  admin_progress_update: { label: "Progress update published", tone: "event-ok" },
   email_queued: { label: "Authority e-mail queued", tone: "" },
   email_sent: { label: "Authority e-mail sent", tone: "event-ok" },
   email_failed: { label: "Authority e-mail failed", tone: "event-error" },
@@ -839,6 +852,82 @@ function renderTimelineHtml(events) {
     </ol>`;
 }
 
+async function uploadProgressPhoto(complaintId, file) {
+  const allowed = ["image/jpeg", "image/png", "image/webp"];
+  if (!allowed.includes(file.type)) {
+    throw new Error(`Unsupported file "${file.name}". Please upload JPEG, PNG, or WebP images.`);
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error(`"${file.name}" exceeds the 8 MB size limit.`);
+  }
+  const dataUrl = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error(`Could not read "${file.name}".`));
+    r.readAsDataURL(file);
+  });
+  const resp = await fetch("/admin-api/upload-progress-photo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: session?.token || "",
+      complaint_id: complaintId,
+      filename: file.name,
+      content_type: file.type,
+      data_base64: dataUrl,
+    }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || !json.path) {
+    throw new Error(json.error || "Failed to upload progress photo.");
+  }
+  return json;
+}
+
+function renderAdminProgressHistory(updates, urls) {
+  if (!Array.isArray(updates) || !updates.length) {
+    return `<p class="muted small">No progress updates published yet. Use the form above to share status or custom updates with the citizen.</p>`;
+  }
+  return `
+    <ol class="progress-history-list">
+      ${updates
+        .slice()
+        .reverse()
+        .map((u, idx) => {
+          const isCustom = u.update_type === "custom";
+          const stageLabel = u.standard_status ? PROGRESS_STAGE_LABEL[u.standard_status] || u.standard_status : "";
+          const heading = isCustom ? u.custom_title || "Custom Update" : stageLabel || "Status Update";
+          const photos = Array.isArray(u.photo_paths) ? u.photo_paths : [];
+          return `
+            <li class="progress-history-item${idx === 0 ? " is-latest" : ""}">
+              <div class="progress-history-head">
+                <span class="progress-type-pill ${isCustom ? "pill-custom" : "pill-standard"}">${isCustom ? "Custom Update" : "Standard Status"}</span>
+                ${isCustom && stageLabel ? `<span class="progress-stage-chip">${esc(stageLabel)}</span>` : ""}
+                ${idx === 0 ? `<span class="progress-latest-chip">Latest</span>` : ""}
+                <span class="muted small" style="margin-left:auto;">${esc(fmtDate(u.created_at))}</span>
+              </div>
+              <div class="progress-history-title">${esc(heading)}</div>
+              <p class="progress-history-desc">${esc(u.description || "")}</p>
+              <div class="muted small">Published by <strong>${esc(u.admin_username || "Admin")}</strong></div>
+              ${
+                photos.length
+                  ? `<div class="progress-photo-grid">
+                      ${photos
+                        .map((p, i) =>
+                          urls[p]
+                            ? `<img src="${esc(urls[p])}" alt="Progress evidence ${i + 1}" data-full="${esc(urls[p])}" loading="lazy" />`
+                            : ""
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+            </li>`;
+        })
+        .join("")}
+    </ol>`;
+}
+
 /* ---------------------------------------------------------------- detail */
 
 async function openDetail(code) {
@@ -861,10 +950,14 @@ async function openDetail(code) {
       ])
     );
 
-    const [urls, events] = await Promise.all([
-      signedUrls([...photos, ...overlayPaths]),
+    const [events, progressUpdates] = await Promise.all([
       rpc("admin_list_complaint_events", { p_complaint_id: c.id }).catch(() => null),
+      rpc("admin_list_progress_updates", { p_complaint_id: c.id }).catch(() => []),
     ]);
+    const progressPhotoPaths = Array.isArray(progressUpdates)
+      ? progressUpdates.flatMap((u) => (Array.isArray(u.photo_paths) ? u.photo_paths : []))
+      : [];
+    const urls = await signedUrls([...photos, ...overlayPaths, ...progressPhotoPaths]);
     const loc = c.location || {};
 
     if (!userCache.length) userCache = (await rpc("admin_list_users", {})) || [];
@@ -991,6 +1084,60 @@ async function openDetail(code) {
       </div>`
       : "";
 
+    const progressSection = `
+      <div class="detail-section progress-section">
+        <h3>Update complaint progress</h3>
+        <form id="admin-progress-form" class="progress-form">
+          <div class="progress-mode-tabs" role="tablist" aria-label="Progress update type">
+            <button type="button" class="progress-mode-btn active" data-progress-mode="standard" role="tab" aria-selected="true">Standard Status Update</button>
+            <button type="button" class="progress-mode-btn" data-progress-mode="custom" role="tab" aria-selected="false">Custom Progress Update</button>
+          </div>
+
+          <div id="progress-standard-fields">
+            <label class="field-label" for="progress-standard-status">Standard Status <span class="req">*</span></label>
+            <select id="progress-standard-status">
+              ${STANDARD_PROGRESS_STAGES.map(
+                ([val, lbl]) => `<option value="${val}"${(c.progress_stage || "submitted") === val ? " selected" : ""}>${esc(lbl)}</option>`
+              ).join("")}
+            </select>
+            <p class="muted small" id="progress-resolved-hint" hidden>
+              Tip: Attach before/after or completion photo evidence before marking a complaint as Resolved.
+            </p>
+          </div>
+
+          <div id="progress-custom-fields" hidden>
+            <label class="field-label" for="progress-custom-title">Update Title <span class="req">*</span></label>
+            <input id="progress-custom-title" type="text" maxlength="140" placeholder="e.g., Sanitation team visited the reported location" />
+            <label class="field-label" for="progress-custom-stage" style="margin-top:8px;">Optional stage tag <span class="muted">(does not change main complaint status)</span></label>
+            <select id="progress-custom-stage">
+              <option value="">None (general progress update)</option>
+              ${STANDARD_PROGRESS_STAGES.map(([val, lbl]) => `<option value="${val}">${esc(lbl)}</option>`).join("")}
+            </select>
+          </div>
+
+          <div>
+            <label class="field-label" for="progress-description">Description / Message to Citizen <span class="req" id="progress-desc-req">*</span></label>
+            <textarea id="progress-description" rows="3" maxlength="1000" placeholder="Share what action has been taken or what happens next…"></textarea>
+          </div>
+
+          <div>
+            <label class="field-label" for="progress-photo-input">Photo Evidence <span class="muted">(optional · JPEG, PNG, WebP · max 8 MB each, up to 4)</span></label>
+            <input id="progress-photo-input" type="file" accept="image/jpeg,image/png,image/webp" multiple />
+            <div id="progress-photo-previews" class="progress-photo-previews"></div>
+          </div>
+
+          <div id="progress-form-error" class="alert" hidden></div>
+
+          <div class="progress-form-actions">
+            <span class="muted small" id="progress-mode-note">Updates main complaint status and notifies the citizen.</span>
+            <button type="submit" class="btn btn-primary btn-sm" id="progress-publish-btn">Publish Update</button>
+          </div>
+        </form>
+
+        <h4 class="progress-subhead">Published progress history</h4>
+        ${renderAdminProgressHistory(progressUpdates, urls)}
+      </div>`;
+
     const timelineSection = `
       <div class="detail-section">
         <h3>Activity timeline &amp; audit log</h3>
@@ -1031,11 +1178,177 @@ async function openDetail(code) {
           ? `<div class="detail-section"><h3>Authority note</h3><p>${esc(c.authority_note)}</p></div>`
           : ""
       }
+      ${progressSection}
       ${timelineSection}`;
 
     body.querySelectorAll("img[data-full]").forEach((img) =>
       img.addEventListener("click", () => window.open(img.dataset.full, "_blank", "noopener"))
     );
+
+    // Wire Admin Progress Update composer
+    (() => {
+      let mode = "standard";
+      let selectedFiles = [];
+      let inFlight = false;
+      let pendingIdemKey = "";
+
+      const modeBtns = body.querySelectorAll("[data-progress-mode]");
+      const stdFields = body.querySelector("#progress-standard-fields");
+      const custFields = body.querySelector("#progress-custom-fields");
+      const stdSelect = body.querySelector("#progress-standard-status");
+      const resolvedHint = body.querySelector("#progress-resolved-hint");
+      const modeNote = body.querySelector("#progress-mode-note");
+      const photoInput = body.querySelector("#progress-photo-input");
+      const previewBox = body.querySelector("#progress-photo-previews");
+      const errBox = body.querySelector("#progress-form-error");
+      const publishBtn = body.querySelector("#progress-publish-btn");
+
+      function updateResolvedHint() {
+        if (resolvedHint) resolvedHint.hidden = !(mode === "standard" && stdSelect?.value === "resolved");
+      }
+
+      function renderPreviews() {
+        if (!previewBox) return;
+        previewBox.innerHTML = selectedFiles
+          .map(
+            (item, idx) => `
+            <div class="progress-preview-chip">
+              <img src="${esc(item.previewUrl)}" alt="${esc(item.file.name)}" />
+              <button type="button" class="progress-preview-rm" data-rm-photo="${idx}" aria-label="Remove photo">&times;</button>
+            </div>`
+          )
+          .join("");
+        previewBox.querySelectorAll("[data-rm-photo]").forEach((btn) =>
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.rmPhoto);
+            const removed = selectedFiles.splice(idx, 1)[0];
+            if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+            renderPreviews();
+          })
+        );
+      }
+
+      modeBtns.forEach((btn) =>
+        btn.addEventListener("click", () => {
+          mode = btn.dataset.progressMode === "custom" ? "custom" : "standard";
+          pendingIdemKey = "";
+          modeBtns.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", String(active));
+          });
+          if (stdFields) stdFields.hidden = mode !== "standard";
+          if (custFields) custFields.hidden = mode !== "custom";
+          if (modeNote) {
+            modeNote.textContent =
+              mode === "custom"
+                ? "Appears in the citizen timeline and sends a notification without changing main complaint status."
+                : "Updates main complaint status and notifies the citizen.";
+          }
+          updateResolvedHint();
+        })
+      );
+
+      stdSelect?.addEventListener("change", () => {
+        pendingIdemKey = "";
+        updateResolvedHint();
+      });
+      updateResolvedHint();
+
+      photoInput?.addEventListener("change", () => {
+        hide(errBox);
+        const files = Array.from(photoInput.files || []);
+        for (const f of files) {
+          if (selectedFiles.length >= 4) {
+            show(errBox, "Maximum 4 photos per progress update.");
+            break;
+          }
+          if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+            show(errBox, `Unsupported file "${f.name}". Use JPEG, PNG, or WebP.`);
+            continue;
+          }
+          if (f.size > 8 * 1024 * 1024) {
+            show(errBox, `"${f.name}" is larger than 8 MB.`);
+            continue;
+          }
+          selectedFiles.push({ file: f, previewUrl: URL.createObjectURL(f) });
+        }
+        photoInput.value = "";
+        renderPreviews();
+      });
+
+      body.querySelector("#admin-progress-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        if (inFlight) return;
+        hide(errBox);
+
+        const customTitle = body.querySelector("#progress-custom-title")?.value.trim() || "";
+        const customStage = body.querySelector("#progress-custom-stage")?.value || null;
+        const stdStatus = stdSelect?.value || null;
+        const desc = body.querySelector("#progress-description")?.value.trim() || "";
+
+        if (mode === "custom") {
+          if (!customTitle) return show(errBox, "Please enter a custom update title.");
+          if (!desc) return show(errBox, "Please enter a description for the citizen.");
+        } else {
+          if (!stdStatus) return show(errBox, "Please choose a standard status.");
+          if (stdStatus === "resolved" && selectedFiles.length === 0) {
+            const proceed = window.confirm(
+              "No completion photo is attached. Are you sure you want to mark this complaint as Resolved without photo evidence?"
+            );
+            if (!proceed) return;
+          }
+        }
+
+        inFlight = true;
+        publishBtn.disabled = true;
+        publishBtn.textContent = selectedFiles.length ? "Uploading photos…" : "Publishing…";
+        if (!pendingIdemKey) {
+          pendingIdemKey = `${c.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        }
+
+        try {
+          const uploadedPaths = [];
+          for (const item of selectedFiles) {
+            const res = await uploadProgressPhoto(c.id, item.file);
+            uploadedPaths.push(res.path);
+          }
+
+          publishBtn.textContent = "Publishing…";
+          await rpc("admin_publish_progress_update", {
+            p_complaint_id: c.id,
+            p_update_type: mode,
+            p_standard_status: mode === "standard" ? stdStatus : customStage || null,
+            p_custom_title: mode === "custom" ? customTitle : null,
+            p_description: desc,
+            p_photo_paths: uploadedPaths,
+            p_idempotency_key: pendingIdemKey,
+          });
+
+          selectedFiles.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
+          selectedFiles = [];
+          pendingIdemKey = "";
+
+          toast(
+            mode === "custom"
+              ? `Custom progress update published for ${c.code}`
+              : `${c.code} status updated to ${PROGRESS_STAGE_LABEL[stdStatus] || stdStatus}`
+          );
+
+          // Refresh list so status & stage stay in sync across views
+          allComplaints = (await rpc("admin_list_complaints", {})) || allComplaints;
+          updateNavOpenBadge(allComplaints);
+          if (activeView === "map") applyMapFilters();
+          else if (activeView === "complaints") renderComplaints();
+          openDetail(c.code);
+        } catch (err) {
+          show(errBox, err.message || "Could not publish progress update.");
+          inFlight = false;
+          publishBtn.disabled = false;
+          publishBtn.textContent = "Publish Update";
+        }
+      });
+    })();
 
     const statuses = [
       ["ongoing", "Revert to Ongoing"],
