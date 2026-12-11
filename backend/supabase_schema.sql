@@ -277,8 +277,9 @@ create policy "Authenticated users read complaint photos and results"
     and (
       (storage.foldername(name))[1] = auth.uid()::text
       or (
-        -- AI artifacts live at results/<complaint id>/...: only the owner may read them.
-        (storage.foldername(name))[1] = 'results'
+        -- AI artifacts (results/<complaint_id>/...) and admin progress photos (progress/<complaint_id>/...):
+        -- only the complaint owner may read them.
+        (storage.foldername(name))[1] in ('results', 'progress')
         and exists (
           select 1 from public.complaints c
           where c.id::text = (storage.foldername(name))[2]
@@ -1065,7 +1066,7 @@ create table if not exists public.citizen_notifications (
   complaint_id uuid references public.complaints(id) on delete cascade,
   complaint_code text,
   kind text not null default 'status'
-    check (kind in ('acknowledgement', 'filing', 'status', 'resolved', 'info_request', 'ai_complete', 'support')),
+    check (kind in ('acknowledgement', 'filing', 'status', 'resolved', 'info_request', 'ai_complete', 'support', 'progress_update')),
   title text not null,
   body text not null,
   read_at timestamptz,
@@ -1136,6 +1137,23 @@ begin
         then 'A test e-mail copy of your complaint draft was sent.'
       else 'Your complaint letter and photos were e-mailed to the ward office.'
     end;
+  elsif new.event_type = 'admin_progress_update' then
+    v_kind := case
+      when new.details->>'standard_status' = 'resolved' then 'resolved'
+      when new.details->>'update_type' = 'standard' then 'status'
+      else 'progress_update'
+    end;
+    v_title := v_code || ': ' || coalesce(
+      nullif(trim(coalesce(new.details->>'title', '')), ''),
+      'Progress update from authorities'
+    );
+    v_body := left(
+      coalesce(
+        nullif(trim(coalesce(new.details->>'description', '')), ''),
+        'Authorities published a new progress update on your complaint.'
+      ),
+      280
+    );
   elsif new.event_type in ('admin_status_changed', 'status_changed') and new.actor_type <> 'citizen' then
     if new.details->>'to_status' = 'resolved' then
       v_kind := 'resolved';
@@ -1438,3 +1456,361 @@ revoke execute on function public.toggle_complaint_support(uuid) from public;
 grant execute on function public.citizen_list_complaint_events(uuid) to authenticated;
 grant execute on function public.list_nearby_complaints(double precision, double precision, double precision) to authenticated;
 grant execute on function public.toggle_complaint_support(uuid) to authenticated;
+
+-- 7. Complaint Progress Tracking & Custom Admin Updates
+--    Dedicated append-only progress history (separate from admin acknowledgements
+--    and citizen cleanup verification). Supports both predefined standard status
+--    transitions and freeform custom admin updates with optional photo evidence.
+
+-- Idempotent update to citizen_notifications kind constraint for existing DBs
+alter table public.citizen_notifications drop constraint if exists citizen_notifications_kind_check;
+alter table public.citizen_notifications add constraint citizen_notifications_kind_check
+  check (kind in ('acknowledgement', 'filing', 'status', 'resolved', 'info_request', 'ai_complete', 'support', 'progress_update'));
+
+-- Track granular 8-stage progress on complaints without breaking existing status values
+alter table public.complaints add column if not exists progress_stage text default 'submitted';
+alter table public.complaints drop constraint if exists complaints_progress_stage_check;
+alter table public.complaints add constraint complaints_progress_stage_check
+  check (
+    progress_stage is null or progress_stage in (
+      'submitted',
+      'under_review',
+      'acknowledged',
+      'forwarded_to_department',
+      'action_initiated',
+      'cleanup_in_progress',
+      'resolved',
+      'reopened'
+    )
+  );
+
+create table if not exists public.complaint_progress_updates (
+  id uuid primary key default gen_random_uuid(),
+  complaint_id uuid not null references public.complaints(id) on delete cascade,
+  admin_id uuid not null references public.admins(id) on delete restrict,
+  admin_username text not null,
+  update_type text not null check (update_type in ('standard', 'custom')),
+  standard_status text check (
+    standard_status is null or standard_status in (
+      'submitted',
+      'under_review',
+      'acknowledged',
+      'forwarded_to_department',
+      'action_initiated',
+      'cleanup_in_progress',
+      'resolved',
+      'reopened'
+    )
+  ),
+  custom_title text,
+  description text not null,
+  photo_paths jsonb not null default '[]'::jsonb,
+  is_published boolean not null default true,
+  idempotency_key text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_progress_updates_complaint_time
+  on public.complaint_progress_updates (complaint_id, created_at asc);
+
+create unique index if not exists idx_progress_updates_idempotency
+  on public.complaint_progress_updates (complaint_id, idempotency_key)
+  where idempotency_key is not null;
+
+alter table public.complaint_progress_updates enable row level security;
+revoke insert, update, delete on public.complaint_progress_updates from anon, authenticated;
+
+drop policy if exists "Citizens read published progress updates on own complaints" on public.complaint_progress_updates;
+create policy "Citizens read published progress updates on own complaints"
+  on public.complaint_progress_updates for select
+  to authenticated
+  using (
+    is_published = true
+    and exists (
+      select 1 from public.complaints c
+      where c.id = complaint_id and c.user_id = auth.uid()
+    )
+  );
+
+-- Immutability guard: prevent unauthorized updates or deletes of published progress records
+-- (still allows ON DELETE CASCADE when an admin deletes the parent complaint).
+create or replace function public.prevent_progress_update_mutation()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'DELETE' and not exists (
+    select 1 from public.complaints c where c.id = old.complaint_id
+  ) then
+    return old;
+  end if;
+  raise exception 'Published progress updates are immutable and cannot be modified or deleted';
+end;
+$$;
+
+drop trigger if exists trg_progress_updates_immutable on public.complaint_progress_updates;
+create trigger trg_progress_updates_immutable
+before update or delete on public.complaint_progress_updates
+for each row execute function public.prevent_progress_update_mutation();
+
+-- Admin RPC: publish a standard status update or a custom progress update
+create or replace function public.admin_publish_progress_update(
+  p_token text,
+  p_complaint_id uuid,
+  p_update_type text,
+  p_standard_status text default null,
+  p_custom_title text default null,
+  p_description text default '',
+  p_photo_paths jsonb default '[]'::jsonb,
+  p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_admin_id uuid;
+  v_admin_user text;
+  v_prev_status text;
+  v_next_status text;
+  v_stage text;
+  v_title text;
+  v_desc text;
+  v_idem text;
+  v_existing public.complaint_progress_updates%rowtype;
+  v_created public.complaint_progress_updates%rowtype;
+  v_photo text;
+  v_photo_count integer := 0;
+  v_stage_label text;
+begin
+  -- Authenticate admin server-side; never trust a client-supplied admin_id
+  select a.id, a.username into v_admin_id, v_admin_user
+  from public.admin_sessions s
+  join public.admins a on a.id = s.admin_id
+  where s.token_hash = encode(extensions.digest(coalesce(p_token, ''), 'sha256'), 'hex')
+    and s.expires_at > now();
+
+  if v_admin_id is null then
+    raise exception 'Invalid or expired admin session';
+  end if;
+
+  if p_update_type not in ('standard', 'custom') then
+    raise exception 'Invalid update_type: %', p_update_type;
+  end if;
+
+  select c.status into v_prev_status
+  from public.complaints c where c.id = p_complaint_id;
+  if v_prev_status is null then
+    raise exception 'Complaint not found';
+  end if;
+
+  -- Idempotency check to prevent duplicate submissions from double-clicks
+  v_idem := nullif(trim(coalesce(p_idempotency_key, '')), '');
+  if v_idem is not null then
+    select * into v_existing
+    from public.complaint_progress_updates
+    where complaint_id = p_complaint_id and idempotency_key = v_idem;
+    if v_existing.id is not null then
+      return to_jsonb(v_existing);
+    end if;
+  end if;
+
+  v_stage := nullif(trim(coalesce(p_standard_status, '')), '');
+  if v_stage is not null and v_stage not in (
+    'submitted', 'under_review', 'acknowledged', 'forwarded_to_department',
+    'action_initiated', 'cleanup_in_progress', 'resolved', 'reopened'
+  ) then
+    raise exception 'Invalid standard_status: %', v_stage;
+  end if;
+
+  if p_update_type = 'standard' and v_stage is null then
+    raise exception 'A standard status is required for standard progress updates';
+  end if;
+
+  v_stage_label := case v_stage
+    when 'submitted' then 'Submitted'
+    when 'under_review' then 'Under Review'
+    when 'acknowledged' then 'Acknowledged'
+    when 'forwarded_to_department' then 'Forwarded to Department'
+    when 'action_initiated' then 'Action Initiated'
+    when 'cleanup_in_progress' then 'Cleanup in Progress'
+    when 'resolved' then 'Resolved'
+    when 'reopened' then 'Reopened'
+    else null
+  end;
+
+  v_title := nullif(trim(coalesce(p_custom_title, '')), '');
+  v_desc := trim(coalesce(p_description, ''));
+
+  if p_update_type = 'custom' then
+    if v_title is null then
+      raise exception 'Custom update title is required';
+    end if;
+    if length(v_desc) = 0 then
+      raise exception 'Custom update description is required';
+    end if;
+  else
+    if length(v_desc) = 0 then
+      v_desc := 'Status updated to ' || v_stage_label || '.';
+    end if;
+  end if;
+
+  if jsonb_typeof(coalesce(p_photo_paths, '[]'::jsonb)) <> 'array' then
+    raise exception 'photo_paths must be a JSON array';
+  end if;
+  for v_photo in select jsonb_array_elements_text(coalesce(p_photo_paths, '[]'::jsonb)) loop
+    if position('..' in v_photo) > 0
+       or split_part(v_photo, '/', 1) <> 'progress'
+       or split_part(v_photo, '/', 2) <> p_complaint_id::text then
+      raise exception 'Invalid progress photo path: %', v_photo;
+    end if;
+    v_photo_count := v_photo_count + 1;
+  end loop;
+  if v_photo_count > 6 then
+    raise exception 'Maximum 6 photos allowed per progress update';
+  end if;
+
+  insert into public.complaint_progress_updates (
+    complaint_id, admin_id, admin_username, update_type,
+    standard_status, custom_title, description, photo_paths,
+    is_published, idempotency_key
+  )
+  values (
+    p_complaint_id, v_admin_id, v_admin_user, p_update_type,
+    v_stage, v_title, v_desc, coalesce(p_photo_paths, '[]'::jsonb),
+    true, v_idem
+  )
+  returning * into v_created;
+
+  -- Business rule: ONLY standard status updates modify main complaint status.
+  -- Custom updates NEVER alter complaints.status.
+  if p_update_type = 'standard' then
+    v_next_status := case
+      when v_stage = 'resolved' then 'resolved'
+      when v_stage = 'reopened' then 'reopened'
+      else 'ongoing'
+    end;
+
+    update public.complaints
+    set status = v_next_status,
+        progress_stage = v_stage,
+        authority_note = left(v_desc, 500)
+    where id = p_complaint_id or duplicate_of = p_complaint_id;
+  end if;
+
+  -- Record in immutable audit log & trigger persistent citizen notification
+  insert into public.complaint_events (complaint_id, event_type, actor_type, actor_label, details)
+  values (
+    p_complaint_id,
+    'admin_progress_update',
+    'admin',
+    v_admin_user,
+    jsonb_build_object(
+      'progress_update_id', v_created.id,
+      'update_type', p_update_type,
+      'standard_status', v_stage,
+      'title', coalesce(v_title, v_stage_label, 'Progress update'),
+      'description', left(v_desc, 280),
+      'photo_count', v_photo_count
+    )
+  );
+
+  return to_jsonb(v_created);
+end;
+$$;
+
+-- Admin RPC: list all progress updates for a complaint
+create or replace function public.admin_list_progress_updates(
+  p_token text,
+  p_complaint_id uuid
+)
+returns table (
+  id uuid,
+  complaint_id uuid,
+  admin_username text,
+  update_type text,
+  standard_status text,
+  custom_title text,
+  description text,
+  photo_paths jsonb,
+  is_published boolean,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  perform public._require_admin_session(p_token);
+  return query
+  select u.id, u.complaint_id, u.admin_username, u.update_type,
+         u.standard_status, u.custom_title, u.description,
+         u.photo_paths, u.is_published, u.created_at
+  from public.complaint_progress_updates u
+  where u.complaint_id = p_complaint_id
+  order by u.created_at asc, u.id asc;
+end;
+$$;
+
+-- Citizen RPC: read published progress updates on own complaint only
+create or replace function public.citizen_list_progress_updates(p_complaint_id uuid)
+returns table (
+  id uuid,
+  complaint_id uuid,
+  admin_label text,
+  update_type text,
+  standard_status text,
+  custom_title text,
+  description text,
+  photo_paths jsonb,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if not exists (
+    select 1 from public.complaints c
+    where c.id = p_complaint_id and c.user_id = auth.uid()
+  ) then
+    raise exception 'Complaint not found or access denied';
+  end if;
+
+  return query
+  select u.id, u.complaint_id,
+         'Municipal Officer (' || u.admin_username || ')' as admin_label,
+         u.update_type, u.standard_status, u.custom_title,
+         u.description, u.photo_paths, u.created_at
+  from public.complaint_progress_updates u
+  where u.complaint_id = p_complaint_id
+    and u.is_published = true
+  order by u.created_at asc, u.id asc;
+end;
+$$;
+
+revoke execute on function public.admin_publish_progress_update(text, uuid, text, text, text, text, jsonb, text) from public;
+revoke execute on function public.admin_list_progress_updates(text, uuid) from public;
+revoke execute on function public.citizen_list_progress_updates(uuid) from public;
+grant execute on function public.admin_publish_progress_update(text, uuid, text, text, text, text, jsonb, text) to anon, authenticated;
+grant execute on function public.admin_list_progress_updates(text, uuid) to anon, authenticated;
+grant execute on function public.citizen_list_progress_updates(uuid) to authenticated;
+
+-- 7b. Table privileges for authenticated citizens (RLS policies still enforce row ownership)
+--     and service_role (backend worker / server APIs).
+grant select, update on public.citizen_notifications to authenticated;
+grant select, insert on public.complaint_followups to authenticated;
+grant select, insert on public.complaint_verifications to authenticated;
+grant select, insert, delete on public.complaint_supports to authenticated;
+grant select on public.complaint_progress_updates to authenticated;
+
+grant select, insert, update, delete on public.citizen_notifications to service_role;
+grant select, insert, update, delete on public.complaint_followups to service_role;
+grant select, insert, update, delete on public.complaint_verifications to service_role;
+grant select, insert, update, delete on public.complaint_supports to service_role;
+grant select, insert, update, delete on public.complaint_progress_updates to service_role;
+grant select, insert on public.complaint_events to service_role;
