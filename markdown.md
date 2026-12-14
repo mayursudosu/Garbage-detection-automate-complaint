@@ -35,6 +35,12 @@ A simple tracker for what is in this project and every change we make.
 
 ## Change Log
 
+### 2026-12-14 — Added Complete Fresh-Machine Local Setup Guide (`SETUP.md`)
+- **Changes**:
+  - Created `SETUP.md` covering pre-deletion backup reminders, cloning, Conda + PyTorch + SAM 3 + Hugging Face setup, Supabase SQL schema + admin seeding + 6-digit OTP setup, `.env` and `backend/.env` templates (including Gmail App Password and BBMP CSV auto-routing), running the 2 local servers, running the 135-test suite, and troubleshooting.
+  - Linked `SETUP.md` in `README.md`'s Documentation table.
+- **Simple summary**: Added a clear, step-by-step `SETUP.md` guide so you (or anyone else) can clone CleanStreet onto any laptop later and get the entire frontend, Admin Control Room, SAM 3 worker, and BBMP auto-emailer running from scratch without missing a single step.
+
 ### 2026-12-11 — Implemented Complaint Progress Tracking, Custom Admin Updates & Evidence Photos
 - **Changes**:
   - **Database & RLS (`backend/supabase_schema.sql` Section 7)**: Added immutable `public.complaint_progress_updates` table (`id`, `complaint_id`, `admin_id`, `admin_username`, `update_type`, `standard_status`, `custom_title`, `description`, `photo_paths`, `is_published`, `idempotency_key`, server `created_at`), `complaints.progress_stage`, immutability trigger, Storage RLS allowing citizens to read `progress/<complaint_id>/...` only for their own complaints, and 3 RPCs (`admin_publish_progress_update`, `admin_list_progress_updates`, `citizen_list_progress_updates`). Custom updates never alter `complaints.status`; standard updates update `complaints.status` & `progress_stage`. Wired `admin_progress_update` into `notify_citizen_on_complaint_event()` to send persistent in-app notifications automatically.

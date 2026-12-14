@@ -614,6 +614,7 @@ Open decisions: pilot city, team size/deadline, processing-hours window, filing 
 
 | File | What's inside |
 |---|---|
+| [`SETUP.md`](SETUP.md) | Step-by-step fresh local setup guide (clone → Conda/SAM 3 → Supabase → `.env` → run) |
 | [`COMMANDS.md`](COMMANDS.md) | Every command — frontend, eval, TACO, git, worker |
 | [`markdown.md`](markdown.md) | Chronological change log with plain-English summaries |
 | [`git_commit.md`](git_commit.md) | What's in git, what's excluded (weights/secrets) and why |
